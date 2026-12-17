@@ -413,9 +413,9 @@ def update_profile(
     if req.email is not None:
         current_user.email = req.email.strip().lower()
     if req.firmLogo is not None:
-        current_user.firm_logo = req.firmLogo
+        current_user.firm_logo = req.firmLogo or None
     if req.eSignature is not None:
-        current_user.e_signature = req.eSignature
+        current_user.e_signature = req.eSignature or None
     if req.address is not None:
         current_user.address = req.address.strip()
     if req.phone is not None:

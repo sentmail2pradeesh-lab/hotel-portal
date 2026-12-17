@@ -31,7 +31,7 @@ def get_report_records(
     hidden_ids = confidential_booking_ids(db)
     bookings = [
         {**format_booking_response(b).model_dump(), **owner(b.firm_id)}
-        for b in db.query(BookingModel).all() if not b.is_confidential
+        for b in db.query(BookingModel).all() if not b.is_confidential and not b.is_hidden
     ]
     bills = [
         {**format_bill_response(b, props[b.firm_id].firm_name if b.firm_id in props else None).model_dump(), **owner(b.firm_id)}

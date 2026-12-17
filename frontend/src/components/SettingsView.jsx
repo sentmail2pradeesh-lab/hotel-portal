@@ -3,8 +3,8 @@ import { useHotel } from '../context/HotelContext';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { api } from '../services/api';
-import { formatCurrency, formatDate, exportToCSV, confirmDouble } from '../utils/formatters';
-import { showError, showWarning } from '../utils/toast';
+import { formatCurrency, formatDate, exportToCSV, confirmDouble, localDateStr } from '../utils/formatters';
+import { showError, showWarning, showSuccess } from '../utils/toast';
 import { 
   Building2, 
   Plus, 
@@ -82,6 +82,15 @@ export const SettingsView = () => {
 
   // Active section tab inside Settings: 'analytics' | 'rooms' | 'profile' | 'features' | 'vault' | 'employees'
   const [section, setSection] = useState('analytics');
+
+  // Ensure restricted roles never land on an inaccessible default section
+  useEffect(() => {
+    if (section === 'analytics' && !canAccess('reports')) {
+      setSection(canAccess('edit_rooms') ? 'rooms' : 'profile');
+    } else if (section === 'rooms' && !canAccess('edit_rooms')) {
+      setSection(canAccess('reports') ? 'analytics' : 'profile');
+    }
+  }, [section, canAccess]);
   const [showAddPropertyModal, setShowAddPropertyModal] = useState(false);
   const [showCreateManagerModal, setShowCreateManagerModal] = useState(false);
   const [timeoutSuccess, setTimeoutSuccess] = useState('');
@@ -176,6 +185,8 @@ export const SettingsView = () => {
 
   const [roomError, setRoomError] = useState('');
   const [roomSuccess, setRoomSuccess] = useState('');
+  const [isAddingRoom, setIsAddingRoom] = useState(false);
+  const [isSavingRoom, setIsSavingRoom] = useState(false);
   const [editingRoom, setEditingRoom] = useState(null); // { oldRoomNumber, newRoomNumber, roomType, isStaffRoom }
 
   // Feature Toggles State (Super Admin)
@@ -263,7 +274,7 @@ Login Portal: ${loginUrl}
   const [customEndDate, setCustomEndDate] = useState('');
 
   // Add Room Handler
-  const handleAddRoom = (e) => {
+  const handleAddRoom = async (e) => {
     e.preventDefault();
     if (!isRegisterOpen) {
       setRoomError('Shift Register is Closed. Please open shift register to add rooms.');
@@ -271,11 +282,14 @@ Login Portal: ${loginUrl}
     }
     setRoomError('');
     setRoomSuccess('');
-    const res = addCustomRoom(newRoomNumber, newRoomType, newIsStaffRoom);
-    if (!res.success) {
-      setRoomError(res.message);
+    setIsAddingRoom(true);
+    const addedNum = newRoomNumber.trim();
+    const res = await addCustomRoom(newRoomNumber, newRoomType, newIsStaffRoom);
+    setIsAddingRoom(false);
+    if (!res?.success) {
+      setRoomError(res?.message || 'Failed to add room.');
     } else {
-      setRoomSuccess(`Room ${newRoomNumber.trim()} added successfully to inventory!`);
+      setRoomSuccess(`Room ${addedNum} added successfully to inventory!`);
       setNewRoomNumber('');
       setNewIsStaffRoom(false);
     }
@@ -345,22 +359,24 @@ Login Portal: ${loginUrl}
     if (!editingRoom) return;
     setRoomError('');
     setRoomSuccess('');
+    setIsSavingRoom(true);
     const res = await editCustomRoom(
       editingRoom.oldRoomNumber,
       editingRoom.newRoomNumber,
-      editingRoom.roomType,
-      editingRoom.isStaffRoom
+      editingRoom.isStaffRoom,
+      editingRoom.roomType
     );
-    if (res.success) {
+    setIsSavingRoom(false);
+    if (res?.success) {
       setRoomSuccess(`Room ${editingRoom.newRoomNumber} updated successfully!`);
       setEditingRoom(null);
     } else {
-      setRoomError(res.message || 'Failed to update room.');
+      setRoomError(res?.message || 'Failed to update room.');
     }
   };
 
   // Delete Room Handler
-  const handleDeleteRoom = (roomNum) => {
+  const handleDeleteRoom = async (roomNum) => {
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open shift register to remove rooms.');
       return;
@@ -369,25 +385,33 @@ Login Portal: ${loginUrl}
       `Remove Room ${roomNum} from property inventory?`,
       `PERMANENT DELETION: Are you double sure you want to remove Room ${roomNum}?`
     )) {
-      removeCustomRoom(roomNum);
+      const res = await removeCustomRoom(roomNum);
+      if (res?.success) {
+        showSuccess('Room Removed', `Room ${roomNum} removed from inventory.`);
+      } else {
+        showError('Failed to Remove Room', res?.message || 'Could not remove room.');
+      }
     }
   };
 
   // Profile Save Handler
-  const handleProfileSave = (e) => {
+  const handleProfileSave = async (e) => {
     e.preventDefault();
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open shift register to update profile.');
       return;
     }
-    updateUserProfile(firmName, currentUser?.assignedManagerName || currentUser?.name, workEmail, firmAddress, firmPhone);
-    setProfileSuccess('Property profile and contact details updated successfully!');
-    setTimeout(() => setProfileSuccess(''), 4000);
+    const res = await updateUserProfile(firmName, currentUser?.assignedManagerName || currentUser?.name, workEmail, firmAddress, firmPhone);
+    if (res?.success) {
+      setProfileSuccess('Property profile and contact details updated successfully!');
+      setTimeout(() => setProfileSuccess(''), 4000);
+    } else {
+      showError('Update Failed', res?.message || 'Failed to update property profile.');
+    }
   };
 
-  // Date Filtering Logic for Analytics
-  const now = new Date();
-  const todayStr = now.toISOString().split('T')[0];
+  // Date Filtering Logic for Analytics (local timezone to match IST stays)
+  const todayStr = localDateStr();
   const currentMonthStr = todayStr.substring(0, 7); // YYYY-MM
   const currentYearStr = todayStr.substring(0, 4); // YYYY
 
@@ -412,8 +436,8 @@ Login Portal: ${loginUrl}
     return true; // 'all'
   };
 
-  // Drafts are unconfirmed, so their amounts are not counted as intake
-  const filteredBookings = bookings.filter((b) => b.status !== 'Draft' && isDateInFilter(b.checkIn || b.createdAt));
+  // Drafts, Cancelled, and soft-hidden bookings are excluded from operational intake
+  const filteredBookings = bookings.filter((b) => !b.isHidden && !['Draft', 'Cancelled'].includes(b.status) && isDateInFilter(b.checkIn || b.createdAt));
   const filteredExpenses = expenses.filter((e) => isDateInFilter(e.date));
   const filteredBills = bills.filter((b) => isDateInFilter(b.date));
 
@@ -471,7 +495,7 @@ Login Portal: ${loginUrl}
     window.print();
   };
 
-  const occupiedRoomsSet = new Set(bookings.map(b => b.room));
+  const occupiedRoomsSet = new Set((roomsDetails || []).filter(r => r.isOccupied).map(r => r.roomNumber));
 
   // Active property snapshot shown above the tabs (same figures the main dashboard uses)
   const activeInHouseCount = roomsDetails.filter(r => r.isOccupied).length;
@@ -758,7 +782,7 @@ Login Portal: ${loginUrl}
                   {unifiedLogs.map((log, index) => {
                     const isPositive = log.amount >= 0;
                     return (
-                      <tr key={index}>
+                      <tr key={`${log.type}-${log.refId}-${index}`}>
                         <td style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{formatDate(log.date)}</td>
                         <td>
                           <span className="tag-badge" style={{
@@ -887,11 +911,11 @@ Login Portal: ${loginUrl}
                 <button 
                   type="submit" 
                   className="btn-main" 
-                  disabled={!isRegisterOpen}
+                  disabled={!isRegisterOpen || isAddingRoom}
                   style={{ width: '100%', padding: '10px', fontSize: '14px', marginTop: '8px' }}
                   title={isRegisterOpen ? "Add Room to Inventory" : "Shift Register is Closed (View-Only Mode)"}
                 >
-                  <Plus size={16} /> Add Room to Inventory
+                  <Plus size={16} /> {isAddingRoom ? 'Adding Room...' : 'Add Room to Inventory'}
                 </button>
               </form>
             ) : (
@@ -1104,7 +1128,7 @@ Login Portal: ${loginUrl}
                         </button>
                       )}
 
-                      {!isOccupied && (
+                      {!isOccupied && (isSuperAdmin || isAdmin) && (
                         <button 
                           className="icon-btn" 
                           disabled={!isRegisterOpen}
@@ -1309,10 +1333,20 @@ Login Portal: ${loginUrl}
                           onChange={(e) => {
                             if (!isRegisterOpen) return;
                             const file = e.target.files[0];
+                            e.target.value = '';
                             if (file) {
+                              if (file.size > 2 * 1024 * 1024) {
+                                showError('File Too Large', 'Logo image must be 2MB or smaller.');
+                                return;
+                              }
                               const reader = new FileReader();
-                              reader.onloadend = () => {
-                                updateFirmLogo(reader.result);
+                              reader.onloadend = async () => {
+                                const res = await updateFirmLogo(reader.result);
+                                if (res?.success) {
+                                  showSuccess('Logo Updated', 'Property header logo saved.');
+                                } else {
+                                  showError('Upload Failed', res?.message || 'Could not update logo.');
+                                }
                               };
                               reader.readAsDataURL(file);
                             }
@@ -1338,7 +1372,14 @@ Login Portal: ${loginUrl}
                             className="btn-sub" 
                             style={{ padding: '6px 12px', fontSize: '12px', color: '#be123c' }}
                             disabled={!isRegisterOpen}
-                            onClick={() => updateFirmLogo('/aszen_ventures.jpeg')}
+                            onClick={async () => {
+                              const res = await updateFirmLogo('/aszen_ventures.jpeg');
+                              if (res?.success) {
+                                showSuccess('Logo Reset', 'Restored default Aszen Ventures logo.');
+                              } else {
+                                showError('Reset Failed', res?.message || 'Could not reset logo.');
+                              }
+                            }}
                             title={isRegisterOpen ? "Reset to Aszen Ventures Logo" : "Shift Register is Closed (View-Only Mode)"}
                           >
                             Reset to Default
@@ -1445,10 +1486,20 @@ Login Portal: ${loginUrl}
                             onChange={(e) => {
                               if (!isRegisterOpen) return;
                               const file = e.target.files[0];
+                              e.target.value = '';
                               if (file) {
+                                if (file.size > 2 * 1024 * 1024) {
+                                  showError('File Too Large', 'Signature image must be 2MB or smaller.');
+                                  return;
+                                }
                                 const reader = new FileReader();
-                                reader.onloadend = () => {
-                                  updateESignature(reader.result);
+                                reader.onloadend = async () => {
+                                  const res = await updateESignature(reader.result);
+                                  if (res?.success) {
+                                    showSuccess('Signature Updated', 'Digital signature saved.');
+                                  } else {
+                                    showError('Upload Failed', res?.message || 'Could not save signature.');
+                                  }
                                 };
                                 reader.readAsDataURL(file);
                               }
@@ -1476,7 +1527,14 @@ Login Portal: ${loginUrl}
                               className="btn-sub" 
                               style={{ padding: '6px 12px', fontSize: '12px', color: '#be123c' }}
                               disabled={!isRegisterOpen}
-                              onClick={() => updateESignature(null)}
+                              onClick={async () => {
+                                const res = await updateESignature('');
+                                if (res?.success) {
+                                  showSuccess('Signature Removed', 'Digital signature cleared.');
+                                } else {
+                                  showError('Remove Failed', res?.message || 'Could not remove signature.');
+                                }
+                              }}
                               title={isRegisterOpen ? "Remove Signature" : "Shift Register is Closed (View-Only Mode)"}
                             >
                               Remove
@@ -1633,7 +1691,7 @@ Login Portal: ${loginUrl}
               <Clock size={20} color="#d97706" /> Session Timeout & Security Controls
             </h2>
             <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '20px' }}>
-              Configure automatic session inactivity timeout for this property account. When reloading the page, managers are automatically logged out and must re-authenticate, landing directly on the homepage (Overview).
+              Configure automatic session inactivity timeout for this property account. Sessions stay isolated per browser tab—opening a new tab or closing the browser requires re-authentication.
             </p>
 
             {timeoutSuccess && (
@@ -1648,11 +1706,15 @@ Login Portal: ${loginUrl}
                 className="form-input"
                 style={{ width: '100%', cursor: 'pointer', fontWeight: 600 }}
                 value={currentUser?.sessionTimeoutMinutes || 15}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const val = parseInt(e.target.value, 10);
-                  updateSessionTimeout(val);
-                  setTimeoutSuccess(`Session timeout updated to ${val} minutes of inactivity for ${currentUser?.firmName || 'Property'}.`);
-                  setTimeout(() => setTimeoutSuccess(''), 4000);
+                  const res = await updateSessionTimeout(val);
+                  if (res?.success) {
+                    setTimeoutSuccess(`Session timeout updated to ${val} minutes of inactivity for ${currentUser?.firmName || 'Property'}.`);
+                    setTimeout(() => setTimeoutSuccess(''), 4000);
+                  } else {
+                    showError('Update Failed', res?.message || 'Failed to update session timeout.');
+                  }
                 }}
               >
                 <option value={5}>5 Minutes Inactivity</option>
@@ -1665,7 +1727,7 @@ Login Portal: ${loginUrl}
 
             <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: 'var(--radius-md)', border: '1px solid #e2e8f0', fontSize: '12px', color: 'var(--text-secondary)', marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>🔒 Security Policy Active:</div>
-              <div>• <strong>Browser Reload:</strong> Refreshing or reloading the page invalidates active session for security and prompts sign in.</div>
+              <div>• <strong>Per-Tab Session Isolation:</strong> Pressing F5 keeps the current tab signed in, while opening a new tab or closing the tab/browser requires a fresh login.</div>
               <div>• <strong>Login Navigation:</strong> Upon successful login, portal always opens directly on the Overview homepage.</div>
             </div>
           </div>
@@ -2520,12 +2582,17 @@ Login Portal: ${loginUrl}
                                 <button
                                   className="icon-btn"
                                   style={{ color: '#dc2626' }}
-                                  onClick={() => {
+                                  onClick={async () => {
                                     if (confirmDouble(
                                       `Remove staff member "${emp.name}" (${emp.role})?`,
                                       `Are you sure you want to delete this employee record?`
                                     )) {
-                                      removeEmployee(emp.id);
+                                      const res = await removeEmployee(emp.id);
+                                      if (res?.success) {
+                                        showSuccess('Staff Removed', `"${emp.name}" removed from roster.`);
+                                      } else {
+                                        showError('Remove Failed', res?.message || 'Could not remove employee.');
+                                      }
                                     }
                                   }}
                                   title="Delete Employee"
@@ -2559,13 +2626,18 @@ Login Portal: ${loginUrl}
 
             <form onSubmit={async (e) => {
               e.preventDefault();
-              await editEmployee(editingEmployee.id, {
+              const res = await editEmployee(editingEmployee.id, {
                 role: editingEmployee.role,
                 name: editingEmployee.name,
                 phone: editingEmployee.phone || null,
                 email: editingEmployee.email || null
               });
-              setEditingEmployee(null);
+              if (res?.success) {
+                showSuccess('Staff Updated', `"${editingEmployee.name}" updated successfully.`);
+                setEditingEmployee(null);
+              } else {
+                showError('Update Failed', res?.message || 'Could not update employee details.');
+              }
             }}>
               <div className="form-group" style={{ marginBottom: '12px' }}>
                 <label className="form-label" style={{ fontWeight: 700 }}>Staff Role</label>
@@ -2694,8 +2766,8 @@ Login Portal: ${loginUrl}
               </div>
 
               <div className="modal-actions">
-                <button type="button" className="btn-sub" onClick={() => setEditingRoom(null)}>Cancel</button>
-                <button type="submit" className="btn-main">Save Room Changes</button>
+                <button type="button" className="btn-sub" onClick={() => setEditingRoom(null)} disabled={isSavingRoom}>Cancel</button>
+                <button type="submit" className="btn-main" disabled={isSavingRoom}>{isSavingRoom ? 'Saving...' : 'Save Room Changes'}</button>
               </div>
             </form>
           </div>

@@ -554,8 +554,8 @@ export const HotelProvider = ({ children }) => {
   };
 
   const updateUserProfile = async (newFirmName, newName, newEmail, newAddress, newPhone) => {
-    if (!currentUser) return;
-    if (!checkRegisterOpen()) return;
+    if (!currentUser) return { success: false, message: 'No active session.' };
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const updated = await api.updateProfile({
         firmName: newFirmName,
@@ -567,47 +567,55 @@ export const HotelProvider = ({ children }) => {
       setPropertiesList((prev) =>
         prev.map((p) => (p.firmId === updated.firmId ? { ...p, ...updated } : p))
       );
+      return { success: true };
     } catch (err) {
       console.error('Failed to update profile:', err);
+      return { success: false, message: err.message || 'Failed to update profile.' };
     }
   };
 
   const updateFirmLogo = async (logoDataUri) => {
-    if (!currentUser) return;
-    if (!checkRegisterOpen()) return;
+    if (!currentUser) return { success: false, message: 'No active session.' };
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
-      const updated = await api.updateProfile({ firmLogo: logoDataUri });
+      const updated = await api.updateProfile({ firmLogo: logoDataUri ?? '' });
       setPropertiesList((prev) =>
         prev.map((p) => (p.firmId === updated.firmId ? { ...p, firmLogo: updated.firmLogo } : p))
       );
+      return { success: true };
     } catch (err) {
       console.error('Failed to update logo:', err);
+      return { success: false, message: err.message || 'Failed to update logo.' };
     }
   };
 
   const updateESignature = async (eSignatureDataUri) => {
-    if (!currentUser) return;
-    if (!checkRegisterOpen()) return;
+    if (!currentUser) return { success: false, message: 'No active session.' };
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
-      const updated = await api.updateProfile({ eSignature: eSignatureDataUri });
+      const updated = await api.updateProfile({ eSignature: eSignatureDataUri ?? '' });
       setPropertiesList((prev) =>
         prev.map((p) => (p.firmId === updated.firmId ? { ...p, eSignature: updated.eSignature } : p))
       );
+      return { success: true };
     } catch (err) {
       console.error('Failed to update eSignature:', err);
+      return { success: false, message: err.message || 'Failed to update e-signature.' };
     }
   };
 
   const updateSessionTimeout = async (minutes) => {
-    if (!currentUser) return;
+    if (!currentUser) return { success: false, message: 'No active session.' };
     const parsedMins = parseInt(minutes, 10) || 15;
     try {
       const updated = await api.updateProfile({ sessionTimeoutMinutes: parsedMins });
       setPropertiesList((prev) =>
         prev.map((p) => (p.firmId === updated.firmId ? { ...p, sessionTimeoutMinutes: updated.sessionTimeoutMinutes } : p))
       );
+      return { success: true, sessionTimeoutMinutes: updated.sessionTimeoutMinutes };
     } catch (err) {
       console.error('Failed to update session timeout:', err);
+      return { success: false, message: err.message || 'Failed to update session timeout.' };
     }
   };
 
@@ -666,12 +674,14 @@ export const HotelProvider = ({ children }) => {
   };
 
   const removeCustomRoom = async (roomNum) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       await api.deleteRoom(roomNum);
       await refreshPropertyData();
+      return { success: true };
     } catch (err) {
       console.error('Failed to delete room:', err);
+      return { success: false, message: err.message || 'Failed to delete room.' };
     }
   };
 
@@ -704,15 +714,17 @@ export const HotelProvider = ({ children }) => {
   const impersonateUser = async (userId) => {
     try {
       const currentToken = getSessionItem('frontdesk_jwt_token');
-      setSessionItem('super_admin_original_token', currentToken);
       const res = await api.impersonateUser(userId);
       if (res.token) {
+        setSessionItem('super_admin_original_token', currentToken);
         setSessionItem('frontdesk_jwt_token', res.token);
         setIsImpersonating(true);
         window.location.reload();
+        return { success: true };
       }
+      return { success: false, message: 'Impersonation token missing from server response.' };
     } catch (err) {
-      showError(err.message || 'Failed to switch view.');
+      return { success: false, message: err.message || 'Failed to switch view.' };
     }
   };
 

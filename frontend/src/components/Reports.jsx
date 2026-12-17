@@ -1,13 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { api } from '../services/api';
 import { PageHeaderActions } from './PageHeaderActions';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { exportToCSV, formatCurrency, localDateStr } from '../utils/formatters';
+import { showSuccess } from '../utils/toast';
 import {
   Download, BookOpen, FileText, Receipt, AlertCircle, Building2, Layers,
-  Plus, Check, MoreHorizontal, ChevronLeft, ChevronRight, Copy
+  Plus, Check, MoreHorizontal, ChevronLeft, ChevronRight, Copy, RefreshCw
 } from 'lucide-react';
 
 // Dates are compared as YYYY-MM-DD strings, which sort correctly
@@ -20,7 +21,7 @@ const REPORTS = {
     description: 'Stays by check-in date, with amounts and payment status',
     icon: BookOpen,
     dateOf: (b) => b.checkIn,
-    select: (items) => items.filter((b) => b.status !== 'Draft'),
+    select: (items) => items.filter((b) => !b.isHidden && !['Draft', 'Cancelled'].includes(b.status)),
     amountOf: (b) => parseFloat(b.totalAmount) || 0,
     balanceOf: (b) => (parseFloat(b.totalAmount) || 0) - (parseFloat(b.amountPaid) || 0),
     headers: ['Booking ID', 'Guest', 'Phone', 'Room', 'Check-in', 'Check-out', 'Status', 'Booking Type', 'Total (INR)', 'Paid (INR)', 'Payment Status', 'Paid Via'],
@@ -101,6 +102,7 @@ export const Reports = () => {
   const [excludedIds, setExcludedIds] = useState([]);
   const [outputMode, setOutputMode] = useState('combined');
   const [allRecords, setAllRecords] = useState(null);
+  const [loadingRecords, setLoadingRecords] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
@@ -108,15 +110,28 @@ export const Reports = () => {
 
   const hasAllAccess = isSuperAdmin || isAdmin;
 
-  // Admins get bookings, bills and expenses for every property in one request
+  const fetchReportRecords = useCallback(() => {
+    if (!hasAllAccess) return Promise.resolve();
+    setLoadingRecords(true);
+    setLoadError('');
+    return api.getReportRecords()
+      .then((data) => { setAllRecords(data); })
+      .catch((err) => { setLoadError(err.message || 'Failed to load reports.'); })
+      .finally(() => { setLoadingRecords(false); });
+  }, [hasAllAccess]);
+
+  // Admins get bookings, bills and expenses for every property, refreshing when context data updates
   useEffect(() => {
     if (!hasAllAccess) return;
     let cancelled = false;
+    setLoadingRecords(true);
+    setLoadError('');
     api.getReportRecords()
       .then((data) => { if (!cancelled) setAllRecords(data); })
-      .catch((err) => { if (!cancelled) setLoadError(err.message); });
+      .catch((err) => { if (!cancelled) setLoadError(err.message || 'Failed to load reports.'); })
+      .finally(() => { if (!cancelled) setLoadingRecords(false); });
     return () => { cancelled = true; };
-  }, [hasAllAccess]);
+  }, [hasAllAccess, bookings, bills, expenses]);
 
   const activeProperty = propertiesList.find((p) => p.firmId === activePropertyId);
 
@@ -134,15 +149,26 @@ export const Reports = () => {
 
   const report = REPORTS[reportType];
   const rangeIsValid = fromDate && toDate && fromDate <= toDate;
-  const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds]);
-  const allSelected = excludedIds.length === 0;
+  const validFirmIds = useMemo(() => new Set(propertiesList.map((p) => p.firmId)), [propertiesList]);
+  const excludedSet = useMemo(
+    () => new Set(excludedIds.filter((id) => validFirmIds.has(id))),
+    [excludedIds, validFirmIds]
+  );
+  const allSelected = excludedSet.size === 0;
   const selectedCount = propertiesList.filter((p) => !excludedSet.has(p.firmId)).length;
 
   const toggleProperty = (firmId) => {
+    if (!hasAllAccess && propertiesList.length <= 1) return;
     setExcludedIds((prev) => (prev.includes(firmId) ? prev.filter((id) => id !== firmId) : [...prev, firmId]));
   };
 
-  // Live preview: the records in the selected range and selected properties
+  // Breakdown bookings for currently selected properties so top summary matches chosen hotels
+  const selectedPropertyBookings = useMemo(
+    () => (sourceOf.bookings || []).filter((item) => !excludedSet.has(item.firmId)),
+    [sourceOf.bookings, excludedSet]
+  );
+
+  // Live preview: the records in the selected range and selected properties (sorted newest-first)
   const records = useMemo(() => {
     if (!rangeIsValid) return [];
     const inRange = (item) => {
@@ -150,8 +176,8 @@ export const Reports = () => {
       return day >= fromDate && day <= toDate;
     };
     const items = (sourceOf[reportType] || []).filter((item) => !excludedSet.has(item.firmId) && inRange(item));
-    return report.select(items);
-  }, [reportType, fromDate, toDate, rangeIsValid, sourceOf, excludedSet]);
+    return report.select(items).sort((a, b) => dayOf(report.dateOf(b)).localeCompare(dayOf(report.dateOf(a))));
+  }, [reportType, report, fromDate, toDate, rangeIsValid, sourceOf, excludedSet]);
 
   // Paging: start again from the first page whenever the result changes
   useEffect(() => { setPage(0); setOpenMenuRow(null); }, [reportType, fromDate, toDate, excludedIds, pageSize]);
@@ -163,30 +189,42 @@ export const Reports = () => {
   const total = records.reduce((sum, item) => sum + report.amountOf(item), 0);
   const propertiesInResult = new Set(records.map((item) => item.firmId)).size;
 
-  const copyText = (text) => {
-    if (navigator.clipboard) navigator.clipboard.writeText(String(text ?? '')).catch(() => {});
+  const copyText = (text, label = 'Copied to clipboard') => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(String(text ?? '')).then(() => showSuccess(label)).catch(() => {});
+    }
     setOpenMenuRow(null);
   };
 
   const handleDownload = () => {
     if (!rangeIsValid || records.length === 0) return;
     const options = { docType: 'report', folder: reportType };
+    const extraBalanceHeader = report.balanceOf ? ['Balance (INR)'] : [];
+    const mapRow = (item) => [
+      ...report.row(item),
+      ...(report.balanceOf ? [report.balanceOf(item)] : [])
+    ];
 
     if (outputMode === 'combined') {
-      const rows = records.map((item) => [propertyLabel(item), ...report.row(item)]);
-      exportToCSV(`${reportType}_${fromDate}_to_${toDate}.csv`, ['Property', ...report.headers], rows, options);
+      const rows = records.map((item) => [propertyLabel(item), ...mapRow(item)]);
+      exportToCSV(`${reportType}_${fromDate}_to_${toDate}.csv`, ['Property', ...report.headers, ...extraBalanceHeader], rows, options);
       return;
     }
 
-    // One CSV per property that has records in the range
+    // One CSV per property that has records in the range (spaced slightly so browsers do not block multi-downloads)
     const byProperty = new Map();
     records.forEach((item) => {
       if (!byProperty.has(item.firmId)) byProperty.set(item.firmId, []);
       byProperty.get(item.firmId).push(item);
     });
+    let delayIndex = 0;
     byProperty.forEach((items) => {
       const code = items[0].propertyCode || items[0].firmId;
-      exportToCSV(`${reportType}_${code}_${fromDate}_to_${toDate}.csv`, report.headers, items.map(report.row), options);
+      const delayMs = delayIndex * 150;
+      delayIndex += 1;
+      window.setTimeout(() => {
+        exportToCSV(`${reportType}_${code}_${fromDate}_to_${toDate}.csv`, [...report.headers, ...extraBalanceHeader], items.map(mapRow), options);
+      }, delayMs);
     });
   };
 
@@ -210,7 +248,7 @@ export const Reports = () => {
       </div>
 
       <div style={{ marginBottom: '16px' }}>
-        <PaymentBreakdownBar items={computeMonthBreakdown(bookings)} />
+        <PaymentBreakdownBar items={computeMonthBreakdown(selectedPropertyBookings)} />
       </div>
 
       {/* Properties: all selected by default, tick individual ones to narrow the report */}
@@ -221,8 +259,29 @@ export const Reports = () => {
           <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', background: '#f1f5f9', borderRadius: 12, padding: '3px 10px' }}>
             {propertiesList.length} {propertiesList.length === 1 ? 'Property' : 'Properties'}
           </span>
-          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-secondary)' }}>
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 8 }}>
             {allSelected ? 'All properties selected' : `${selectedCount} of ${propertiesList.length} selected`}
+            {!allSelected && (
+              <button
+                type="button"
+                className="btn-sub"
+                style={{ fontSize: 11, padding: '3px 9px' }}
+                onClick={() => setExcludedIds([])}
+              >
+                Select All
+              </button>
+            )}
+            {hasAllAccess && (
+              <button
+                type="button"
+                className="btn-sub"
+                style={{ fontSize: 11, padding: '3px 9px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={fetchReportRecords}
+                disabled={loadingRecords}
+              >
+                <RefreshCw size={12} /> {loadingRecords ? 'Refreshing...' : 'Refresh'}
+              </button>
+            )}
           </span>
         </div>
 
@@ -484,7 +543,13 @@ export const Reports = () => {
         </div>
       )}
 
-      {rangeIsValid && records.length === 0 && (
+      {hasAllAccess && loadingRecords && !allRecords && (
+        <div style={{ ...card, marginTop: 14, padding: 32, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 13 }}>
+          Loading report records across properties...
+        </div>
+      )}
+
+      {!(hasAllAccess && loadingRecords && !allRecords) && rangeIsValid && records.length === 0 && (
         <div style={{ ...card, marginTop: 14, padding: 32, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 13 }}>
           No {report.label.toLowerCase()} in this date range{!allSelected ? ' for the selected properties' : ''}.
         </div>
@@ -529,10 +594,18 @@ export const Reports = () => {
                         </button>
                         {menuOpen && (
                           <>
-                            <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText(item.id)}>
+                            <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText(item.id, 'ID copied')}>
                               <Copy size={12} /> Copy ID
                             </button>
-                            <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText([propertyLabel(item), ...cells].join('\t'))}>
+                            <button
+                              type="button"
+                              className="btn-sub"
+                              style={{ fontSize: 12, padding: '4px 8px' }}
+                              onClick={() => copyText(
+                                [propertyLabel(item), ...cells, ...(report.balanceOf ? [formatCurrency(report.balanceOf(item))] : [])].join('\t'),
+                                'Row copied'
+                              )}
+                            >
                               <Copy size={12} /> Copy row
                             </button>
                           </>
