@@ -2,6 +2,12 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { useNavigate, useLocation } from 'react-router-dom';
 import { api, API_BASE_URL } from '../services/api';
 import { toast, showError, showWarning } from '../utils/toast';
+import {
+  getSessionItem,
+  setSessionItem,
+  removeSessionItem,
+  clearAuthSession
+} from '../utils/authStorage';
 
 const HotelContext = createContext();
 
@@ -17,8 +23,8 @@ export const HotelProvider = ({ children }) => {
   const [manager, setManager] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
-        const cached = localStorage.getItem('frontdesk_cached_manager');
-        const token = localStorage.getItem('frontdesk_jwt_token');
+        const cached = getSessionItem('frontdesk_cached_manager');
+        const token = getSessionItem('frontdesk_jwt_token');
         if (token && cached) {
           return JSON.parse(cached);
         }
@@ -29,7 +35,7 @@ export const HotelProvider = ({ children }) => {
   const [propertiesList, setPropertiesList] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
-        const cached = localStorage.getItem('frontdesk_cached_properties');
+        const cached = getSessionItem('frontdesk_cached_properties');
         if (cached) {
           return JSON.parse(cached);
         }
@@ -38,16 +44,16 @@ export const HotelProvider = ({ children }) => {
     return [];
   });
   const [activePropertyId, setActivePropertyIdState] = useState(
-    localStorage.getItem('frontdesk_active_firm_id') || ''
+    getSessionItem('frontdesk_active_firm_id') || ''
   );
   const [authNotice, setAuthNotice] = useState('');
   const [isServerConnected, setIsServerConnected] = useState(true);
   const [isAdminRegistered, setIsAdminRegistered] = useState(true);
   const [isAuthLoading, setIsAuthLoading] = useState(() => {
     if (typeof window === 'undefined') return false;
-    const token = localStorage.getItem('frontdesk_jwt_token');
-    const cachedManager = localStorage.getItem('frontdesk_cached_manager');
-    // If the user already has a saved token and valid cached manager profile, don't block them with full-screen spinner!
+    const token = getSessionItem('frontdesk_jwt_token');
+    const cachedManager = getSessionItem('frontdesk_cached_manager');
+    // If the user already has a saved token and valid cached manager profile in this tab, don't block with full-screen spinner!
     if (token && cachedManager) return false;
     return Boolean(token);
   });
@@ -60,7 +66,7 @@ export const HotelProvider = ({ children }) => {
     Manager: { bookings: true, guest_ids: true, expenses: false, bills: false, reports: false, edit_rooms: false, shift_register: false }
   });
   const [isImpersonating, setIsImpersonating] = useState(() => {
-    return typeof window !== 'undefined' && Boolean(localStorage.getItem('super_admin_original_token'));
+    return typeof window !== 'undefined' && Boolean(getSessionItem('super_admin_original_token'));
   });
   const [bookings, setBookings] = useState([]);
   const [expenses, setExpenses] = useState([]);
@@ -131,7 +137,7 @@ export const HotelProvider = ({ children }) => {
   // Property Switcher Handler
   const switchProperty = (firmId) => {
     setActivePropertyIdState(firmId);
-    localStorage.setItem('frontdesk_active_firm_id', firmId);
+    setSessionItem('frontdesk_active_firm_id', firmId);
   };
 
   const [createBookingData, setCreateBookingData] = useState(null);
@@ -206,7 +212,7 @@ export const HotelProvider = ({ children }) => {
   // User session check and validation
   const checkSession = useCallback(async () => {
     try {
-      const token = localStorage.getItem('frontdesk_jwt_token');
+      const token = getSessionItem('frontdesk_jwt_token');
 
       // Check system status (does an admin exist?)
       const sysStatus = await api.getSystemStatus().catch(() => ({ isAdminRegistered: true, isError: true }));
@@ -214,10 +220,7 @@ export const HotelProvider = ({ children }) => {
 
       // ONLY clear credentials if server explicitly confirms no admin exists AND no network error occurred
       if (sysStatus && sysStatus.isAdminRegistered === false && !sysStatus.networkError && !sysStatus.isError) {
-        localStorage.removeItem('frontdesk_jwt_token');
-        localStorage.removeItem('frontdesk_active_firm_id');
-        localStorage.removeItem('frontdesk_cached_manager');
-        localStorage.removeItem('frontdesk_cached_properties');
+        clearAuthSession();
         setManager(null);
         setPropertiesList([]);
         setActivePropertyIdState('');
@@ -240,12 +243,12 @@ export const HotelProvider = ({ children }) => {
         });
         setPropertiesList(mgrMe.properties || []);
         if (mgrMe.activeProperty) {
-          const savedPropId = localStorage.getItem('frontdesk_active_firm_id');
+          const savedPropId = getSessionItem('frontdesk_active_firm_id');
           const targetPropId = savedPropId && mgrMe.properties.some(p => p.firmId === savedPropId)
             ? savedPropId
             : mgrMe.activeProperty.firmId;
           setActivePropertyIdState(targetPropId);
-          localStorage.setItem('frontdesk_active_firm_id', targetPropId);
+          setSessionItem('frontdesk_active_firm_id', targetPropId);
         }
         setIsServerConnected(true);
       }
@@ -302,7 +305,7 @@ export const HotelProvider = ({ children }) => {
   // Real-Time Multi-Clerk Synchronization (SSE)
   useEffect(() => {
     if (!activePropertyId || !manager) return;
-    const token = localStorage.getItem('frontdesk_jwt_token');
+    const token = getSessionItem('frontdesk_jwt_token');
     if (!token) return;
 
     let eventSource = null;
@@ -338,10 +341,7 @@ export const HotelProvider = ({ children }) => {
   }, [activePropertyId, manager, refreshPropertyData]);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('frontdesk_jwt_token');
-    localStorage.removeItem('frontdesk_active_firm_id');
-    localStorage.removeItem('frontdesk_cached_manager');
-    localStorage.removeItem('frontdesk_cached_properties');
+    clearAuthSession();
     setManager(null);
     setPropertiesList([]);
     setActivePropertyIdState('');
@@ -389,10 +389,8 @@ export const HotelProvider = ({ children }) => {
         setManager(res.manager);
         setPropertiesList([]);
         setActivePropertyIdState('');
-        localStorage.removeItem('frontdesk_active_firm_id');
-        try {
-          localStorage.setItem('frontdesk_cached_manager', JSON.stringify(res.manager));
-        } catch (_) {}
+        removeSessionItem('frontdesk_active_firm_id');
+        setSessionItem('frontdesk_cached_manager', JSON.stringify(res.manager));
         setIsAdminRegistered(true);
         setActiveTab('overview', true);
         setAuthNotice('');
@@ -412,10 +410,8 @@ export const HotelProvider = ({ children }) => {
         setManager(res.manager);
         setPropertiesList([]);
         setActivePropertyIdState('');
-        localStorage.removeItem('frontdesk_active_firm_id');
-        try {
-          localStorage.setItem('frontdesk_cached_manager', JSON.stringify(res.manager));
-        } catch (_) {}
+        removeSessionItem('frontdesk_active_firm_id');
+        setSessionItem('frontdesk_cached_manager', JSON.stringify(res.manager));
         setActiveTab('overview', true);
         setAuthNotice('');
         return { success: true };
@@ -440,17 +436,15 @@ export const HotelProvider = ({ children }) => {
         const props = res.manager.properties || [];
         setPropertiesList(props);
         if (props.length > 0) {
-          const savedPropId = localStorage.getItem('frontdesk_active_firm_id');
+          const savedPropId = getSessionItem('frontdesk_active_firm_id');
           const targetPropId = savedPropId && props.some(p => p.firmId === savedPropId)
             ? savedPropId
             : props[0].firmId;
           setActivePropertyIdState(targetPropId);
-          localStorage.setItem('frontdesk_active_firm_id', targetPropId);
+          setSessionItem('frontdesk_active_firm_id', targetPropId);
         }
-        try {
-          localStorage.setItem('frontdesk_cached_manager', JSON.stringify(res.manager));
-          localStorage.setItem('frontdesk_cached_properties', JSON.stringify(props));
-        } catch (_) {}
+        setSessionItem('frontdesk_cached_manager', JSON.stringify(res.manager));
+        setSessionItem('frontdesk_cached_properties', JSON.stringify(props));
         setActiveTab('overview', true);
         setAuthNotice('');
         setIsServerConnected(true);
@@ -518,7 +512,7 @@ export const HotelProvider = ({ children }) => {
           switchProperty(remainingProps[0].firmId);
         } else {
           setActivePropertyIdState('');
-          localStorage.removeItem('frontdesk_active_firm_id');
+          removeSessionItem('frontdesk_active_firm_id');
         }
       }
       return { success: true, message: res.message || 'Property deleted successfully.' };
@@ -709,11 +703,11 @@ export const HotelProvider = ({ children }) => {
 
   const impersonateUser = async (userId) => {
     try {
-      const currentToken = localStorage.getItem('frontdesk_jwt_token');
-      localStorage.setItem('super_admin_original_token', currentToken);
+      const currentToken = getSessionItem('frontdesk_jwt_token');
+      setSessionItem('super_admin_original_token', currentToken);
       const res = await api.impersonateUser(userId);
       if (res.token) {
-        localStorage.setItem('frontdesk_jwt_token', res.token);
+        setSessionItem('frontdesk_jwt_token', res.token);
         setIsImpersonating(true);
         window.location.reload();
       }
@@ -723,10 +717,10 @@ export const HotelProvider = ({ children }) => {
   };
 
   const exitImpersonation = () => {
-    const originalToken = localStorage.getItem('super_admin_original_token');
+    const originalToken = getSessionItem('super_admin_original_token');
     if (originalToken) {
-      localStorage.setItem('frontdesk_jwt_token', originalToken);
-      localStorage.removeItem('super_admin_original_token');
+      setSessionItem('frontdesk_jwt_token', originalToken);
+      removeSessionItem('super_admin_original_token');
       setIsImpersonating(false);
       window.location.reload();
     }

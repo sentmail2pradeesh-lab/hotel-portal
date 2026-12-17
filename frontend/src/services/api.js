@@ -1,3 +1,9 @@
+import {
+  getSessionItem,
+  setSessionItem,
+  removeSessionItem,
+} from '../utils/authStorage';
+
 const getApiBaseUrl = () => {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
@@ -103,8 +109,8 @@ export async function fetchWithRetry(url, options = {}, retries = 2, delayMs = 1
 }
 
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('frontdesk_jwt_token');
-  const activeFirmId = localStorage.getItem('frontdesk_active_firm_id');
+  const token = getSessionItem('frontdesk_jwt_token');
+  const activeFirmId = getSessionItem('frontdesk_active_firm_id');
   return {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -199,11 +205,9 @@ export const api = {
       body: JSON.stringify(payload)
     });
     const data = await parseJsonResponse(res, 'Super Admin registration failed.');
-    if (data?.token) localStorage.setItem('frontdesk_jwt_token', data.token);
+    if (data?.token) setSessionItem('frontdesk_jwt_token', data.token);
     if (data?.manager) {
-      try {
-        localStorage.setItem('frontdesk_cached_manager', JSON.stringify(data.manager));
-      } catch (_) {}
+      setSessionItem('frontdesk_cached_manager', JSON.stringify(data.manager));
     }
     return data;
   },
@@ -215,11 +219,9 @@ export const api = {
       body: JSON.stringify({ name, email, password })
     });
     const data = await parseJsonResponse(res, 'Manager registration failed.');
-    if (data?.token) localStorage.setItem('frontdesk_jwt_token', data.token);
+    if (data?.token) setSessionItem('frontdesk_jwt_token', data.token);
     if (data?.manager) {
-      try {
-        localStorage.setItem('frontdesk_cached_manager', JSON.stringify(data.manager));
-      } catch (_) {}
+      setSessionItem('frontdesk_cached_manager', JSON.stringify(data.manager));
     }
     return data;
   },
@@ -231,20 +233,18 @@ export const api = {
       body: JSON.stringify({ identity, password })
     }, 2, 1500, 30000);
     const data = await parseJsonResponse(res, 'Manager sign in failed.');
-    if (data?.token) localStorage.setItem('frontdesk_jwt_token', data.token);
+    if (data?.token) setSessionItem('frontdesk_jwt_token', data.token);
     if (data?.manager) {
-      try {
-        localStorage.setItem('frontdesk_cached_manager', JSON.stringify(data.manager));
-        if (data.manager.properties) {
-          localStorage.setItem('frontdesk_cached_properties', JSON.stringify(data.manager.properties));
-        }
-      } catch (_) {}
+      setSessionItem('frontdesk_cached_manager', JSON.stringify(data.manager));
+      if (data.manager.properties) {
+        setSessionItem('frontdesk_cached_properties', JSON.stringify(data.manager.properties));
+      }
     }
     return data;
   },
 
   async getManagerMe() {
-    const token = localStorage.getItem('frontdesk_jwt_token');
+    const token = getSessionItem('frontdesk_jwt_token');
     if (!token) return null;
     try {
       const res = await fetchWithRetry(`${API_BASE_URL}/auth/manager/me`, {
@@ -255,8 +255,8 @@ export const api = {
         // ONLY clear credentials on explicit 401 Unauthorized or 403 Forbidden
         if (res.status === 401 || res.status === 403) {
           console.warn('[Auth] Token expired or invalid. Clearing saved token.');
-          localStorage.removeItem('frontdesk_jwt_token');
-          localStorage.removeItem('frontdesk_cached_manager');
+          removeSessionItem('frontdesk_jwt_token');
+          removeSessionItem('frontdesk_cached_manager');
           return null;
         }
         // If 500, 502, 503, server is waking up; DO NOT clear token!
@@ -264,12 +264,10 @@ export const api = {
       }
       const data = await parseJsonResponse(res, 'Failed to fetch manager session');
       if (data) {
-        try {
-          localStorage.setItem('frontdesk_cached_manager', JSON.stringify(data));
-          if (data.properties) {
-            localStorage.setItem('frontdesk_cached_properties', JSON.stringify(data.properties));
-          }
-        } catch (_) {}
+        setSessionItem('frontdesk_cached_manager', JSON.stringify(data));
+        if (data.properties) {
+          setSessionItem('frontdesk_cached_properties', JSON.stringify(data.properties));
+        }
       }
       return data;
     } catch (err) {
@@ -313,7 +311,7 @@ export const api = {
       body: JSON.stringify({ firmName, name, email, password })
     });
     const data = await parseJsonResponse(res, 'Registration failed.');
-    if (data?.token) localStorage.setItem('frontdesk_jwt_token', data.token);
+    if (data?.token) setSessionItem('frontdesk_jwt_token', data.token);
     return data;
   },
 
@@ -536,7 +534,7 @@ export const api = {
       body: JSON.stringify({ token, name, password })
     });
     const data = await parseJsonResponse(res, 'Failed to accept invitation.');
-    if (data?.token) localStorage.setItem('frontdesk_jwt_token', data.token);
+    if (data?.token) setSessionItem('frontdesk_jwt_token', data.token);
     return data;
   },
 
