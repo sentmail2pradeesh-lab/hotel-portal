@@ -280,8 +280,30 @@ def bulk_import_bookings(
         )
 
     existing_bookings = db.query(BookingModel).filter(BookingModel.firm_id == current_user.firm_id).all()
-    existing_ids = set(b.id for b in existing_bookings if b.id)
     existing_manual_ids = set((b.manual_id or "").strip().lower() for b in existing_bookings if b.manual_id)
+
+    # Compute next ASZ-NNN ID once across the whole table to avoid N+1 full-table queries in the loop
+    all_db_ids = set(b[0] for b in db.query(BookingModel.id).all() if b[0])
+    max_num = 0
+    for bid in all_db_ids:
+        if bid.startswith("ASZ-"):
+            try:
+                num_part = int(bid.replace("ASZ-", ""))
+                if num_part > max_num:
+                    max_num = num_part
+            except ValueError:
+                pass
+    next_seq = max_num + 1
+
+    def alloc_system_id() -> str:
+        nonlocal next_seq
+        candidate = f"ASZ-{next_seq:03d}"
+        while candidate in all_db_ids:
+            next_seq += 1
+            candidate = f"ASZ-{next_seq:03d}"
+        next_seq += 1
+        all_db_ids.add(candidate)
+        return candidate
 
     property_rooms = db.query(RoomModel).filter(RoomModel.firm_id == current_user.firm_id).all()
     valid_rooms_map = {r.room_number.strip().lower(): r for r in property_rooms}
@@ -293,10 +315,10 @@ def bulk_import_bookings(
     skipped_count = 0
 
     for item in req.bookings:
-        m_id = (item.manualId or "").strip()
-        custom_id = (item.id or "").strip()
+        m_id = (item.manualId or "").strip()[:64]
+        custom_id = (item.id or "").strip()[:128]
 
-        if custom_id and custom_id in existing_ids:
+        if custom_id and custom_id in all_db_ids:
             skipped_count += 1
             continue
 
@@ -304,20 +326,22 @@ def bulk_import_bookings(
             skipped_count += 1
             continue
 
-        system_id = custom_id if custom_id else generate_next_booking_id(db)
+        system_id = custom_id if custom_id else alloc_system_id()
 
-        in_date = item.checkIn.strip() if item.checkIn else today_str
-        out_date = item.checkOut.strip() if item.checkOut else today_str
+        in_date = (item.checkIn or "").strip()[:50] or today_str
+        out_date = (item.checkOut or "").strip()[:50] or today_str
         if not out_date or out_date < in_date:
             out_date = in_date
 
         if item.status:
-            stay_status = item.status
+            stay_status = item.status[:64]
         else:
             if out_date < today_str:
                 stay_status = "Completed"
-            elif in_date <= today_str <= out_date:
+            elif in_date <= today_str and (out_date > today_str or in_date == out_date):
                 stay_status = "In-House"
+            elif in_date <= today_str <= out_date:
+                stay_status = "Completed"
             else:
                 stay_status = "Upcoming"
 
@@ -326,11 +350,32 @@ def bulk_import_bookings(
             r_clean = str(item.room).strip()
             matched_rm = valid_rooms_map.get(r_clean.lower())
             if matched_rm and not matched_rm.is_staff_room:
-                allocated_room = matched_rm.room_number
+                allocated_room = matched_rm.room_number[:64]
 
-        effective_btype = item.bookingType or "OTA"
-        is_prepaid = bool(item.isPrepaid or effective_btype in ["Online Pre-paid", "OYO Prepaid"])
-        is_guaranteed = bool(item.isGuaranteed or is_prepaid or (item.amountPaid and item.amountPaid > 0))
+        effective_btype = (item.bookingType or "OTA").strip()[:64]
+        raw_paid_via = (item.paidVia or "").strip()
+        paid_via_lower = raw_paid_via.lower()
+        is_pay_at_hotel = any(k in paid_via_lower for k in ["pay at hotel", "pending", "unpaid", "collect at hotel"])
+
+        amt_paid = float(item.amountPaid or 0.0)
+        tot_amt = float(item.totalAmount or amt_paid or 0.0)
+        if is_pay_at_hotel and not item.isPrepaid and (item.amountPaid or 0.0) == 0:
+            effective_paid_via = "Pending"
+            amt_paid = 0.0
+        elif is_pay_at_hotel and raw_paid_via.lower() in ["pay at hotel", "pending", "unpaid"] and not item.isPrepaid:
+            effective_paid_via = "Pending"
+            if tot_amt > 0 and item.amountPaid:
+                amt_paid = 0.0
+        else:
+            effective_paid_via = (raw_paid_via or "Online Pre-paid")[:50]
+
+        is_prepaid = bool(
+            item.isPrepaid
+            or effective_btype in ["Online Pre-paid", "OYO Prepaid"]
+            or ("prepaid" in paid_via_lower or "pre-paid" in paid_via_lower or "online" in paid_via_lower)
+        )
+        is_guaranteed = bool(item.isGuaranteed or is_prepaid or amt_paid > 0)
+        derived_pay_status = item.paymentStatus or derive_payment_status(tot_amt, amt_paid, effective_paid_via, is_prepaid)
 
         adults_cnt = item.adults if (item.adults and item.adults > 0) else 1
         children_cnt = item.children if (item.children and item.children >= 0) else 0
@@ -338,24 +383,24 @@ def bulk_import_bookings(
 
         new_b = BookingModel(
             id=system_id,
-            manual_id=m_id if m_id else system_id,
+            manual_id=m_id if m_id else system_id[:64],
             firm_id=current_user.firm_id,
-            guest_name=item.guestName.strip() if item.guestName else "Guest",
-            phone=item.phone or "",
-            email=item.email or "",
+            guest_name=(item.guestName.strip() if item.guestName else "Guest")[:255],
+            phone=(item.phone or "").strip()[:50],
+            email=(item.email or "").strip()[:191],
             room=allocated_room,
             guest_count=total_guests,
             adults=adults_cnt,
             children=children_cnt,
             check_in=in_date,
             check_out=out_date,
-            amount_paid=float(item.amountPaid or 0.0),
-            total_amount=float(item.totalAmount or item.amountPaid or 0.0),
-            payment_status=item.paymentStatus or ("Fully Paid" if is_prepaid else "Unpaid"),
-            id_card_type=item.idCardType or "Aadhaar Card",
-            id_card_number=item.idCardNumber or "",
-            paid_via=item.paidVia or ("Online" if is_prepaid else "Cash"),
-            txn_id=item.txnId,
+            amount_paid=amt_paid,
+            total_amount=tot_amt,
+            payment_status=derived_pay_status[:64],
+            id_card_type=(item.idCardType or "Aadhaar Card")[:64],
+            id_card_number=(item.idCardNumber or "")[:128],
+            paid_via=effective_paid_via[:50],
+            txn_id=item.txnId[:128] if item.txnId else None,
             notes=item.notes or f"Imported from {effective_btype}",
             status=stay_status,
             booking_type=effective_btype,
@@ -365,9 +410,8 @@ def bulk_import_bookings(
             created_at=now_iso
         )
         db.add(new_b)
-        db.flush()
 
-        existing_ids.add(system_id)
+        all_db_ids.add(system_id)
         if m_id:
             existing_manual_ids.add(m_id.lower())
 

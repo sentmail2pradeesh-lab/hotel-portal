@@ -793,3 +793,75 @@ def test_security_validation_xss_and_rate_limit(client):
         auth_rate_limiter.reset_all()
 
 
+def test_bulk_import_bookings(client):
+    login_res = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    assert login_res.status_code == 200
+    token = login_res.json()["token"]
+    firm_id = login_res.json()["manager"]["properties"][0]["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    checkout_str = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d")
+
+    payload = {
+        "bookings": [
+            {
+                "manualId": "OYO-CSV-001",
+                "guestName": "Vikram O'Connor",
+                "phone": "9876543210",
+                "email": "vikram@example.com",
+                "room": "101",
+                "checkIn": today_str,
+                "checkOut": checkout_str,
+                "amountPaid": 4800.0,
+                "totalAmount": 4800.0,
+                "paidVia": "Online Pre-paid",
+                "bookingType": "OYO",
+                "guestCount": 2
+            },
+            {
+                "manualId": "OYO-CSV-002",
+                "guestName": "Ananya Sen",
+                "phone": "9812345678",
+                "email": "",
+                "room": None,
+                "checkIn": today_str,
+                "checkOut": checkout_str,
+                "amountPaid": 3600.0,
+                "totalAmount": 3600.0,
+                "paidVia": "Pay at Hotel",
+                "bookingType": "OYO",
+                "guestCount": 1
+            },
+            {
+                "manualId": "OYO-CSV-001",
+                "guestName": "Duplicate In Batch",
+                "checkIn": today_str,
+                "checkOut": checkout_str,
+                "amountPaid": 1000.0
+            }
+        ]
+    }
+
+    res = client.post("/api/bookings/bulk-import", json=payload, headers=headers)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["success"] is True
+    assert data["importedCount"] == 2
+    assert data["skippedDuplicatesCount"] == 1
+    assert len(data["importedBookings"]) == 2
+
+    first_bk, second_bk = data["importedBookings"]
+    assert first_bk["id"] != second_bk["id"]
+    assert first_bk["paymentStatus"] == "Fully Paid"
+    assert first_bk["status"] == "In-House"
+    assert second_bk["paymentStatus"] == "Unpaid"
+    assert second_bk["amountPaid"] == 0.0
+    assert second_bk["totalAmount"] == 3600.0
+    assert second_bk["paidVia"] == "Pending"
+
+
+

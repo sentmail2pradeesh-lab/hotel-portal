@@ -18,18 +18,20 @@ import {
 } from 'lucide-react';
 import { showError, showWarning } from '../utils/toast';
 
-export const ImportBookingsModal = ({ onClose }) => {
-  const { bulkImportBookings, bookings, roomsList, isRegisterOpen } = useHotel();
+export const ImportBookingsModal = ({ onClose, onImported }) => {
+  const { bulkImportBookings, bookings, roomsList, isRegisterOpen, activePropertyId, propertiesList } = useHotel();
 
   const [csvFile, setCsvFile] = useState(null);
-  const [csvRawText, setCsvRawText] = useState('');
   const [parsedHeaders, setParsedHeaders] = useState([]);
   const [parsedRows, setParsedRows] = useState([]);
+  const [parseError, setParseError] = useState('');
   const [columnMapping, setColumnMapping] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [importResult, setImportResult] = useState(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showMappingConfig, setShowMappingConfig] = useState(false);
+
+  const activeProp = (propertiesList || []).find(p => p.firmId === activePropertyId);
 
   // Existing booking reference IDs for duplicate detection
   const existingIdsSet = useMemo(() => {
@@ -89,38 +91,80 @@ export const ImportBookingsModal = ({ onClose }) => {
     document.body.removeChild(link);
   };
 
-  // Robust client-side CSV parser
-  const parseCSV = (text) => {
-    const lines = text.split(/\r\n|\n/).filter(line => line.trim().length > 0);
-    if (lines.length === 0) return { headers: [], rows: [] };
+  // Robust RFC 4180 client-side CSV parser (supports BOM, , / ; / tab delimiters, "" escapes, and apostrophes)
+  const parseCSV = (rawText) => {
+    const text = String(rawText || '').replace(/^\uFEFF/, '');
+    if (!text.trim()) return { headers: [], rows: [] };
 
-    const parseLine = (line) => {
-      const result = [];
-      let current = '';
-      let inQuotes = false;
-      for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-        if (char === '"' || char === "'") {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          result.push(current.trim().replace(/^["']|["']$/g, ''));
-          current = '';
+    // Detect delimiter from first non-empty line outside quotes
+    const firstLine = text.split(/\r\n|\n|\r/).find((l) => l.trim().length > 0) || '';
+    const countDelim = (ch) => {
+      let count = 0;
+      let inQ = false;
+      for (let i = 0; i < firstLine.length; i++) {
+        if (firstLine[i] === '"') inQ = !inQ;
+        else if (firstLine[i] === ch && !inQ) count++;
+      }
+      return count;
+    };
+    const tabCount = countDelim('\t');
+    const semiCount = countDelim(';');
+    const commaCount = countDelim(',');
+    const delimiter = tabCount > commaCount && tabCount >= semiCount
+      ? '\t'
+      : (semiCount > commaCount ? ';' : ',');
+
+    const matrix = [];
+    let currentRow = [];
+    let currentVal = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (inQuotes) {
+        if (char === '"') {
+          if (text[i + 1] === '"') {
+            currentVal += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
         } else {
-          current += char;
+          currentVal += char;
+        }
+      } else {
+        if (char === '"') {
+          inQuotes = true;
+        } else if (char === delimiter) {
+          currentRow.push(currentVal.trim());
+          currentVal = '';
+        } else if (char === '\r' || char === '\n') {
+          if (char === '\r' && text[i + 1] === '\n') i++;
+          currentRow.push(currentVal.trim());
+          if (currentRow.some((v) => v.length > 0)) {
+            matrix.push(currentRow);
+          }
+          currentRow = [];
+          currentVal = '';
+        } else {
+          currentVal += char;
         }
       }
-      result.push(current.trim().replace(/^["']|["']$/g, ''));
-      return result;
-    };
+    }
+    currentRow.push(currentVal.trim());
+    if (currentRow.some((v) => v.length > 0)) {
+      matrix.push(currentRow);
+    }
 
-    const headers = parseLine(lines[0]);
+    if (matrix.length === 0) return { headers: [], rows: [] };
+    const headers = matrix[0].map((h, idx) => h || `Column ${idx + 1}`);
     const rows = [];
-    for (let i = 1; i < lines.length; i++) {
-      const values = parseLine(lines[i]);
-      if (values.length > 0 && values.some(v => v.length > 0)) {
+    for (let r = 1; r < matrix.length; r++) {
+      const values = matrix[r];
+      if (values.some((v) => v.length > 0)) {
         const rowObj = {};
         headers.forEach((h, idx) => {
-          rowObj[h] = values[idx] || '';
+          rowObj[h] = values[idx] ?? '';
         });
         rows.push(rowObj);
       }
@@ -148,25 +192,25 @@ export const ImportBookingsModal = ({ onClose }) => {
 
     headers.forEach(h => {
       const c = clean(h);
-      if (!mapping.bookingId && (c.includes('bookingid') || c.includes('oyoid') || c.includes('orderid') || c.includes('reference') || c.includes('resid') || c === 'id')) {
+      if (!mapping.bookingId && (c.includes('bookingid') || c.includes('oyoid') || c.includes('orderid') || c.includes('reference') || c.includes('resid') || c.includes('confirmation') || c.includes('refno') || c === 'id')) {
         mapping.bookingId = h;
-      } else if (!mapping.guestName && (c.includes('guestname') || c.includes('customername') || c.includes('guest') || c.includes('customer') || c.includes('traveler') || c === 'name')) {
+      } else if (!mapping.guestName && (c.includes('guestname') || c.includes('customername') || c.includes('primaryguest') || c.includes('guest') || c.includes('customer') || c.includes('traveler') || c.includes('fullname') || c === 'name')) {
         mapping.guestName = h;
-      } else if (!mapping.phone && (c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell'))) {
+      } else if (!mapping.phone && (c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell') || c.includes('tel'))) {
         mapping.phone = h;
       } else if (!mapping.email && (c.includes('email') || c.includes('mail'))) {
         mapping.email = h;
       } else if (!mapping.room && (c.includes('roomno') || c.includes('roomnumber') || c.includes('suite') || c === 'room' || c.includes('allottedroom'))) {
         mapping.room = h;
-      } else if (!mapping.checkIn && (c.includes('checkin') || c.includes('arrival') || c.includes('startdate') || c.includes('fromdate') || c.includes('checkindate'))) {
+      } else if (!mapping.checkIn && (c.includes('checkin') || c.includes('arrival') || c.includes('startdate') || c.includes('fromdate') || c === 'from')) {
         mapping.checkIn = h;
-      } else if (!mapping.checkOut && (c.includes('checkout') || c.includes('departure') || c.includes('enddate') || c.includes('todate') || c.includes('checkoutdate'))) {
+      } else if (!mapping.checkOut && (c.includes('checkout') || c.includes('departure') || c.includes('enddate') || c.includes('todate') || c === 'to')) {
         mapping.checkOut = h;
-      } else if (!mapping.amountPaid && (c.includes('amountpaid') || c.includes('totalamount') || c.includes('tariff') || c.includes('price') || c.includes('gross') || c === 'amount' || c === 'total')) {
+      } else if (!mapping.amountPaid && (c.includes('amountpaid') || c.includes('totalamount') || c.includes('bookingamount') || c.includes('sellingprice') || c.includes('payable') || c.includes('tariff') || c.includes('price') || c.includes('gross') || c === 'amount' || c === 'total' || c === 'paid')) {
         mapping.amountPaid = h;
-      } else if (!mapping.paidVia && (c.includes('paidvia') || c.includes('paymentmode') || c.includes('paymentstatus') || c.includes('paymentmethod') || c.includes('paymode'))) {
+      } else if (!mapping.paidVia && (c.includes('paidvia') || c.includes('paymentmode') || c.includes('paymentstatus') || c.includes('paymentmethod') || c.includes('paymenttype') || c.includes('paymode'))) {
         mapping.paidVia = h;
-      } else if (!mapping.bookingType && (c.includes('source') || c.includes('channel') || c.includes('portal') || c.includes('bookingtype'))) {
+      } else if (!mapping.bookingType && (c.includes('source') || c.includes('channel') || c.includes('portal') || c.includes('bookingtype') || c === 'ota' || c.includes('platform'))) {
         mapping.bookingType = h;
       } else if (!mapping.guestCount && (c.includes('guests') || c.includes('guestcount') || c.includes('adults') || c.includes('pax') || c.includes('noofguests'))) {
         mapping.guestCount = h;
@@ -179,18 +223,39 @@ export const ImportBookingsModal = ({ onClose }) => {
   // Process File
   const handleFileProcess = (file) => {
     if (!file) return;
-    setCsvFile(file);
+    setParseError('');
     setImportResult(null);
 
+    if (/\.(xlsx|xls|xlsm)$/i.test(file.name)) {
+      setCsvFile(null);
+      setParsedHeaders([]);
+      setParsedRows([]);
+      setParseError('Excel (.xlsx/.xls) files cannot be imported directly. In Excel, use File > Save As > CSV (Comma delimited) (.csv) and upload the .csv file.');
+      return;
+    }
+
+    setCsvFile(file);
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target.result;
-      setCsvRawText(text);
+      if (typeof text === 'string' && text.startsWith('PK')) {
+        setCsvFile(null);
+        setParsedHeaders([]);
+        setParsedRows([]);
+        setParseError('This appears to be a compressed Excel workbook (.xlsx). Please export it as a .csv file first.');
+        return;
+      }
       const { headers, rows } = parseCSV(text);
       setParsedHeaders(headers);
       setParsedRows(rows);
-      const autoMap = detectColumns(headers);
-      setColumnMapping(autoMap);
+      if (rows.length === 0) {
+        setParseError('No booking rows were found in this CSV file. Make sure it has a header row and at least one data row.');
+      } else {
+        setColumnMapping(detectColumns(headers));
+      }
+    };
+    reader.onerror = () => {
+      setParseError('Unable to read the selected file. Please try another .csv file.');
     };
     reader.readAsText(file);
   };
@@ -209,18 +274,19 @@ export const ImportBookingsModal = ({ onClose }) => {
     }
   };
 
-  // Date standardizer helper
+  // Date standardizer helper (handles YYYY-MM-DD, YYYY/MM/DD, DD-MM-YYYY, DD/MM/YY, 17-Dec-2026)
   const standardizeDate = (val) => {
     if (!val) return '';
-    const clean = val.trim();
-    if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
-      return clean.split('T')[0];
+    const clean = String(val).trim();
+    const isoSlash = clean.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+    if (isoSlash) {
+      return `${isoSlash[1]}-${isoSlash[2].padStart(2, '0')}-${isoSlash[3].padStart(2, '0')}`;
     }
-    const match = clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-    if (match) {
-      const p1 = parseInt(match[1], 10);
-      const p2 = parseInt(match[2], 10);
-      const year = match[3];
+    const dmy4 = clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmy4) {
+      const p1 = parseInt(dmy4[1], 10);
+      const p2 = parseInt(dmy4[2], 10);
+      const year = dmy4[3];
       let day, month;
       if (p1 > 12 && p2 <= 12) {
         day = String(p1).padStart(2, '0');
@@ -234,6 +300,27 @@ export const ImportBookingsModal = ({ onClose }) => {
       }
       return `${year}-${month}-${day}`;
     }
+    const dmy2 = clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2})(?:\D|$)/);
+    if (dmy2) {
+      const p1 = parseInt(dmy2[1], 10);
+      const p2 = parseInt(dmy2[2], 10);
+      const year = `20${dmy2[3]}`;
+      let day, month;
+      if (p2 > 12 && p1 <= 12) {
+        month = String(p1).padStart(2, '0');
+        day = String(p2).padStart(2, '0');
+      } else {
+        day = String(p1).padStart(2, '0');
+        month = String(p2).padStart(2, '0');
+      }
+      return `${year}-${month}-${day}`;
+    }
+    const MONTHS = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+    const textMatch = clean.match(/^(\d{1,2})[\s/-]+([a-zA-Z]{3})[a-zA-Z]*[\s/-]+(\d{2,4})/);
+    if (textMatch && MONTHS[textMatch[2].toLowerCase()]) {
+      const yr = textMatch[3].length === 2 ? `20${textMatch[3]}` : textMatch[3];
+      return `${yr}-${MONTHS[textMatch[2].toLowerCase()]}-${textMatch[1].padStart(2, '0')}`;
+    }
     try {
       const d = new Date(clean);
       if (!isNaN(d.getTime())) {
@@ -246,6 +333,7 @@ export const ImportBookingsModal = ({ onClose }) => {
   // Mapped Rows for Preview & Import
   const mappedRecords = useMemo(() => {
     const todayStr = localDateStr();
+    const seenCsvRefs = new Set();
 
     return parsedRows.map((row, index) => {
       const refId = (row[columnMapping.bookingId] || '').trim();
@@ -254,22 +342,25 @@ export const ImportBookingsModal = ({ onClose }) => {
       const email = (row[columnMapping.email] || '').trim();
       const roomRaw = (row[columnMapping.room] || '').trim();
       const checkIn = standardizeDate(row[columnMapping.checkIn]) || todayStr;
-      const checkOut = standardizeDate(row[columnMapping.checkOut]) || todayStr;
+      let checkOut = standardizeDate(row[columnMapping.checkOut]) || checkIn;
+      if (checkOut < checkIn) checkOut = checkIn;
       const amount = parseFloat(String(row[columnMapping.amountPaid] || '0').replace(/[^0-9.]/g, '')) || 0;
       const paidVia = (row[columnMapping.paidVia] || 'Online Pre-paid').trim();
       const portal = (row[columnMapping.bookingType] || 'OYO').trim();
       const guests = parseInt(String(row[columnMapping.guestCount] || '1').replace(/[^0-9]/g, ''), 10) || 1;
 
+      const refLower = refId.toLowerCase();
       const isDuplicate = Boolean(
-        refId && existingIdsSet.has(refId.toLowerCase())
+        refId && (existingIdsSet.has(refLower) || seenCsvRefs.has(refLower))
       );
+      if (refId) seenCsvRefs.add(refLower);
 
       const isRoomValid = Boolean(roomRaw && validRoomsSet.has(roomRaw.toLowerCase()));
 
       let stayCategory = 'Upcoming';
       if (checkOut < todayStr) {
         stayCategory = 'Completed';
-      } else if (checkIn <= todayStr && checkOut >= todayStr) {
+      } else if (checkIn <= todayStr && (checkOut > todayStr || checkIn === checkOut)) {
         stayCategory = 'In-House';
       }
 
@@ -284,6 +375,7 @@ export const ImportBookingsModal = ({ onClose }) => {
         checkIn,
         checkOut,
         amountPaid: amount,
+        totalAmount: amount,
         paidVia,
         bookingType: portal || 'OYO',
         guestCount: guests,
@@ -313,6 +405,7 @@ export const ImportBookingsModal = ({ onClose }) => {
         checkIn: r.checkIn,
         checkOut: r.checkOut,
         amountPaid: r.amountPaid,
+        totalAmount: r.totalAmount,
         paidVia: r.paidVia,
         bookingType: r.bookingType,
         guestCount: r.guestCount
@@ -326,11 +419,20 @@ export const ImportBookingsModal = ({ onClose }) => {
     setIsLoading(true);
     try {
       const res = await bulkImportBookings(importPayload);
+      if (!res || !res.success) {
+        showError('Import Failed', 'Server did not confirm the booking import.');
+        return;
+      }
+      const importedBookings = res.importedBookings || [];
       setImportResult({
         success: true,
-        importedCount: res.importedCount || importPayload.length,
-        skippedCount: res.skippedDuplicatesCount || duplicateCount
+        importedCount: res.importedCount ?? importedBookings.length,
+        skippedCount: res.skippedDuplicatesCount ?? duplicateCount,
+        inHouseCount: importedBookings.filter(b => b.status === 'In-House').length,
+        upcomingCount: importedBookings.filter(b => b.status === 'Upcoming').length,
+        completedCount: importedBookings.filter(b => b.status === 'Completed').length
       });
+      if (onImported) onImported(importedBookings);
     } catch (err) {
       showError('Import Failed', err.message || 'Error occurred while importing bookings.');
     } finally {
@@ -341,29 +443,53 @@ export const ImportBookingsModal = ({ onClose }) => {
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div 
-        className="modal-content" 
+        className="modal-card" 
         style={{ maxWidth: '980px', width: '95%', maxHeight: '90vh', overflowY: 'auto' }}
         onClick={e => e.stopPropagation()}
       >
         {/* Modal Header */}
         <div className="modal-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '18px' }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="metric-icon-badge blue" style={{ width: '32px', height: '32px' }}>
                 <UploadCloud size={18} />
               </span>
-              <h2 className="modal-title" style={{ margin: 0, fontSize: '19px', fontWeight: 800 }}>
+              <h2 className="modal-heading" style={{ margin: 0, fontSize: '19px', fontWeight: 800 }}>
                 Import External Bookings (OYO, OTA & CSV)
               </h2>
+              {activeProp && (
+                <span style={{ fontSize: '11px', fontWeight: 800, background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', borderRadius: '6px', padding: '2px 8px' }}>
+                  {activeProp.propertyCode ? `[${activeProp.propertyCode}] ` : ''}{activeProp.firmName}
+                </span>
+              )}
             </div>
             <p style={{ margin: '4px 0 0 40px', fontSize: '13px', color: 'var(--text-secondary)' }}>
               Bulk import reservation lists exported from OYO, MakeMyTrip, Agoda, or custom spreadsheets.
             </p>
           </div>
-          <button className="btn-close-modal" onClick={onClose}>
+          <button type="button" className="icon-btn" onClick={onClose} title="Close">
             <X size={18} />
           </button>
         </div>
+
+        {parseError && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#991b1b',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 600,
+            marginBottom: '14px'
+          }}>
+            <AlertCircle size={16} color="#dc2626" style={{ flexShrink: 0 }} />
+            <span>{parseError}</span>
+          </div>
+        )}
 
         {importResult ? (
           /* SUCCESS STATE */
@@ -375,9 +501,14 @@ export const ImportBookingsModal = ({ onClose }) => {
               Import Completed Successfully!
             </h3>
             <p style={{ fontSize: '14px', color: 'var(--text-secondary)', marginTop: '8px' }}>
-              <strong>{importResult.importedCount}</strong> reservations have been mapped and added to the system.
-              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} duplicate bookings were safely skipped).`}
+              <strong>{importResult.importedCount}</strong> reservation(s) added to the property
+              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} duplicate booking(s) skipped)`}.
             </p>
+            {importResult.importedCount > 0 && (
+              <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '8px', fontWeight: 600 }}>
+                In-House: {importResult.inHouseCount} &bull; Upcoming: {importResult.upcomingCount} &bull; Completed: {importResult.completedCount}
+              </div>
+            )}
 
             <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'center', gap: '12px' }}>
               <button 
@@ -442,7 +573,11 @@ export const ImportBookingsModal = ({ onClose }) => {
                   id="csv-file-input"
                   accept=".csv,text/csv"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleFileProcess(e.target.files[0])}
+                  onChange={(e) => {
+                    const f = e.target.files[0];
+                    e.target.value = '';
+                    handleFileProcess(f);
+                  }}
                 />
                 <div style={{
                   width: '52px',
@@ -503,7 +638,11 @@ export const ImportBookingsModal = ({ onClose }) => {
                     style={{ fontSize: '12px', padding: '5px 10px', color: '#dc2626' }}
                     onClick={() => {
                       setCsvFile(null);
+                      setParsedHeaders([]);
                       setParsedRows([]);
+                      setColumnMapping({});
+                      setParseError('');
+                      setImportResult(null);
                     }}
                   >
                     Replace File

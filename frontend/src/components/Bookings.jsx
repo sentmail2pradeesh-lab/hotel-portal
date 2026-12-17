@@ -930,6 +930,14 @@ export const Bookings = () => {
       {isImportModalOpen && (
         <ImportBookingsModal
           onClose={() => setIsImportModalOpen(false)}
+          onImported={(importedBookings) => {
+            if (!importedBookings || importedBookings.length === 0) return;
+            setViewAll(false);
+            const hasInHouse = importedBookings.some(b => b.status === 'In-House');
+            if (!hasInHouse) {
+              setActiveTab('all');
+            }
+          }}
         />
       )}
 
