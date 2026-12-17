@@ -9,48 +9,57 @@ import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess, showError } from '../utils/toast';
 
 export const GuestIDCards = () => {
   const { bookings: allBookings, updateBooking, isRegisterOpen } = useHotel();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBookingForView, setSelectedBookingForView] = useState(null);
+  const [uploadingBookingId, setUploadingBookingId] = useState(null);
 
-  // Documents of unconfirmed drafts stay in the Drafts section until the booking is confirmed
-  const bookings = allBookings.filter((b) => b.status !== 'Draft');
+  // Exclude unconfirmed drafts, cancelled stays, and soft-hidden records
+  const bookings = allBookings.filter((b) => !b.isHidden && !['Draft', 'Cancelled'].includes(b.status));
 
   const filteredBookings = bookings.filter((b) => {
     const term = searchTerm.toLowerCase();
     return (
-      b.guestName.toLowerCase().includes(term) ||
-      b.id.toLowerCase().includes(term) ||
-      b.room.toLowerCase().includes(term) ||
+      (b.guestName || '').toLowerCase().includes(term) ||
+      (b.id || '').toLowerCase().includes(term) ||
+      (b.room || '').toLowerCase().includes(term) ||
       (b.phone && b.phone.includes(term))
     );
   });
 
   // Each saved document is shown as its own card; a booking with no document list falls back to its single ID scan
   const documentsOf = (booking) => {
-    const docs = (booking.documents || []).filter((d) => d && (d.docId || d.dataUrl));
+    const docs = (booking?.documents || []).filter((d) => d && (d.docId || d.dataUrl));
     if (docs.length > 0) return docs;
-    return booking.idCard
+    return booking?.idCard
       ? [{ dataUrl: booking.idCard, fileName: booking.idCardName, type: booking.idCardType, number: booking.idCardNumber }]
       : [];
   };
 
   const totalUploadedIDs = bookings.reduce((count, b) => count + documentsOf(b).length, 0);
+  const pendingUploadsCount = bookings.filter((b) => documentsOf(b).length === 0).length;
 
   // The new scan goes to Dropbox and replaces the booking's first document; any other documents are kept
   const handleFileUploadForBooking = async (bookingId, e) => {
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open the shift register to upload guest ID cards.');
+      e.target.value = '';
       return;
     }
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
 
+    if (file.size > 10 * 1024 * 1024) {
+      showError('File Too Large', 'Please choose an ID image or PDF smaller than 10MB.');
+      return;
+    }
+
     const booking = allBookings.find((b) => b.id === bookingId);
+    setUploadingBookingId(bookingId);
     try {
       const scan = await storeIdScan(file, bookingId, { type: booking?.idCardType, number: booking?.idCardNumber, guestName: booking?.guestName });
       const otherDocs = documentsOf(booking).slice(1);
@@ -59,8 +68,11 @@ export const GuestIDCards = () => {
         idCard: '',
         idCardName: file.name
       });
+      showSuccess('ID Card Uploaded', `Saved "${file.name}" for ${booking?.guestName || bookingId}.`);
     } catch (err) {
       showWarning('Cloud Storage Notice', `The ID scan could not be stored in Dropbox: ${err.message}`);
+    } finally {
+      setUploadingBookingId(null);
     }
   };
 
@@ -105,8 +117,8 @@ export const GuestIDCards = () => {
             </div>
           </div>
           <div className="metric-card-value-row">
-            <span className="metric-card-value" style={{ color: bookings.length - totalUploadedIDs > 0 ? '#b45309' : 'inherit' }}>
-              {Math.max(0, bookings.length - totalUploadedIDs)}
+            <span className="metric-card-value" style={{ color: pendingUploadsCount > 0 ? '#b45309' : 'inherit' }}>
+              {pendingUploadsCount}
             </span>
             <span className="metric-tag-sub">Missing</span>
           </div>
@@ -257,7 +269,7 @@ export const GuestIDCards = () => {
                           type="file"
                           accept="image/*,application/pdf,.pdf"
                           id={`id-upload-gallery-${booking.id}`}
-                          disabled={!isRegisterOpen}
+                          disabled={!isRegisterOpen || uploadingBookingId === booking.id}
                           style={{ display: 'none' }}
                           onChange={(e) => handleFileUploadForBooking(booking.id, e)}
                         />
@@ -268,14 +280,14 @@ export const GuestIDCards = () => {
                             flex: 1,
                             padding: '7px',
                             fontSize: '12px',
-                            justify: 'center',
+                            justifyContent: 'center',
                             margin: 0,
-                            cursor: isRegisterOpen ? 'pointer' : 'not-allowed',
-                            opacity: isRegisterOpen ? 1 : 0.55
+                            cursor: isRegisterOpen && uploadingBookingId !== booking.id ? 'pointer' : 'not-allowed',
+                            opacity: isRegisterOpen && uploadingBookingId !== booking.id ? 1 : 0.55
                           }}
                           title={isRegisterOpen ? "Upload or replace ID card" : "Shift Register is Closed (View-Only Mode)"}
                         >
-                          <Upload size={14} color="#047857" /> {doc ? 'Replace' : 'Upload ID'}
+                          <Upload size={14} color="#047857" /> {uploadingBookingId === booking.id ? 'Uploading...' : (doc ? 'Replace' : 'Upload ID')}
                         </label>
                       </>
                     )}

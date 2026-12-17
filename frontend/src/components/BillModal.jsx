@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { generateId, formatCurrency, localDateStr } from '../utils/formatters';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess, showError } from '../utils/toast';
 import { X, Plus, FileText } from 'lucide-react';
 
 export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) => {
@@ -13,6 +13,7 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
   const [guestName, setGuestName] = useState(initialData?.guestName || '');
   const [roomNo, setRoomNo] = useState(initialData?.roomNo || '');
   const [roomCharge, setRoomCharge] = useState(initialData?.roomCharge !== undefined ? initialData.roomCharge.toString() : '0');
+  const [saving, setSaving] = useState(false);
   
   // Dynamic add-on line items
   const [addOns, setAddOns] = useState(
@@ -63,21 +64,30 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
   );
   const grandTotal = parsedRoomCharge + parsedAddOnsSum;
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!isRegisterOpen) {
+      showWarning('Shift Register Closed', 'Please open the shift register to save bills.');
+      return;
+    }
     if (parsedRoomCharge < 0 || grandTotal < 0 || addOns.some((item) => (parseFloat(item.amount) || 0) < 0)) {
       showWarning('Invalid Billing Amount', 'Room charges and add-on amounts cannot be negative.');
       return;
     }
+    if (addOns.some((item) => (parseFloat(item.amount) || 0) > 0 && !item.name.trim())) {
+      showWarning('Missing Add-on Description', 'Please enter a name for every add-on line item with an amount.');
+      return;
+    }
 
+    const cleanedBillNo = billNo.trim();
     const finalBill = {
-      id: billNo.trim() || generateId('BILL'),
-      billNumber: initialData?.billNumber || billNo.trim() || `BILL-${currentUser?.propertyCode || 'ASZ'}-${Date.now().toString().slice(-4)}`,
+      id: initialData?.id || cleanedBillNo || generateId('BILL'),
+      billNumber: cleanedBillNo || `BILL-${currentUser?.propertyCode || 'ASZ'}-${Date.now().toString().slice(-4)}`,
       propertyName: initialData?.propertyName || currentUser?.firmName || 'Cardelia Hotel',
       folioType: folioType,
       bookingId: selectedBookingId || null,
-      guestName: guestName || 'Walk-in Guest',
-      roomNo: roomNo || 'N/A',
+      guestName: guestName.trim() || 'Walk-in Guest',
+      roomNo: roomNo.trim() || 'N/A',
       roomCharge: parsedRoomCharge,
       addOns: addOns
         .filter((item) => item.name.trim() !== '')
@@ -90,25 +100,36 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
       date: initialData?.date || localDateStr()
     };
 
-    if (initialData) {
-      updateBill(finalBill);
-    } else {
-      addBill(finalBill);
+    setSaving(true);
+    try {
+      if (initialData) {
+        const res = await updateBill(finalBill);
+        if (!res?.success) {
+          showError('Update Failed', res?.message || 'Could not update bill statement.');
+          return;
+        }
+        showSuccess('Bill Updated', `Bill ${res.bill?.billNumber || finalBill.billNumber} updated.`);
+        if (onCreated) onCreated(res.bill || finalBill);
+        onClose();
+      } else {
+        const saved = await addBill(finalBill);
+        if (!saved) return;
+        showSuccess('Bill Generated', `Bill ${saved.billNumber || saved.id} saved.`);
+        if (onCreated) onCreated(saved);
+        onClose();
+      }
+    } finally {
+      setSaving(false);
     }
-
-    if (onCreated) {
-      onCreated(finalBill);
-    }
-    onClose();
   };
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
-        <div className="modal-header-row">
+          <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <FileText size={22} color="#d97706" />
-            <h2 className="modal-heading">Issue Room Bill & Add-ons</h2>
+            <h2 className="modal-heading">{initialData ? 'Edit Room Bill & Add-ons' : 'Issue Room Bill & Add-ons'}</h2>
           </div>
           <button className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
@@ -152,7 +173,9 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
                 onChange={(e) => handleBookingSelect(e.target.value)}
               >
                 <option value="">— Standalone / Walk-in —</option>
-                {bookings.map((b) => (
+                {bookings
+                  .filter((b) => (!b.isHidden && !['Draft', 'Cancelled'].includes(b.status)) || b.id === selectedBookingId)
+                  .map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.id} ({b.guestName} - Room {b.room})
                   </option>
@@ -161,10 +184,35 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
             </div>
           </div>
 
+          <div className="form-grid-2" style={{ marginBottom: '12px' }}>
+            <div className="form-group">
+              <label className="form-label">Guest Name</label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="e.g. Walk-in Guest"
+                value={guestName}
+                onChange={(e) => setGuestName(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Room No.</label>
+              <input
+                type="text"
+                className="form-input mono"
+                placeholder="e.g. 101 or N/A"
+                value={roomNo}
+                onChange={(e) => setRoomNo(e.target.value)}
+              />
+            </div>
+          </div>
+
           <div className="form-group">
             <label className="form-label">Room Accommodation Charge (₹)</label>
             <input
               type="number"
+              min="0"
               step="0.01"
               className="form-input mono"
               value={roomCharge}
@@ -200,6 +248,7 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
                   <div style={{ flex: 1 }}>
                     <input
                       type="number"
+                      min="0"
                       step="0.01"
                       className="form-input mono"
                       placeholder="₹ 0.00"
@@ -241,16 +290,16 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
           </div>
 
           <div className="modal-actions">
-            <button type="button" className="btn-sub" onClick={onClose}>
+            <button type="button" className="btn-sub" onClick={onClose} disabled={saving}>
               Cancel
             </button>
             <button 
               type="submit" 
               className="btn-main"
-              disabled={!isRegisterOpen}
+              disabled={!isRegisterOpen || saving}
               title={isRegisterOpen ? "Generate Bill Statement" : "Shift Register is Closed (View-Only Mode)"}
             >
-              Generate Bill Statement
+              {saving ? 'Saving...' : (initialData ? 'Save Bill Changes' : 'Generate Bill Statement')}
             </button>
           </div>
         </form>

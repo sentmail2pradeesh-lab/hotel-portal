@@ -16,7 +16,12 @@ def get_expenses(
     current_user: PropertyAccount = Depends(get_current_property),
     db: Session = Depends(get_db)
 ):
-    expenses = db.query(ExpenseModel).filter(ExpenseModel.firm_id == current_user.firm_id).all()
+    expenses = (
+        db.query(ExpenseModel)
+        .filter(ExpenseModel.firm_id == current_user.firm_id)
+        .order_by(ExpenseModel.date.desc(), ExpenseModel.created_at.desc())
+        .all()
+    )
     res = []
     for e in expenses:
         res.append(ExpenseResponse(

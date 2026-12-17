@@ -5,9 +5,11 @@ import { useDocumentSrc } from '../utils/storedDocuments';
 export const IDCardViewerModal = ({ booking, onClose }) => {
   // The scan is either the selected document's data URL or its Dropbox copy (docId)
   const firstStored = (booking?.documents || []).find((d) => d && (d.docId || d.dataUrl));
+  const resolvedDocId = booking?.idCardDocId || firstStored?.docId;
+  const resolvedDataUrl = booking?.idCard || firstStored?.dataUrl;
   const src = useDocumentSrc({
-    dataUrl: booking?.idCard || firstStored?.dataUrl,
-    docId: booking?.idCardDocId || firstStored?.docId,
+    dataUrl: resolvedDataUrl,
+    docId: resolvedDocId,
   });
 
   if (!booking) return null;
@@ -21,7 +23,9 @@ export const IDCardViewerModal = ({ booking, onClose }) => {
     const link = document.createElement('a');
     link.href = src;
     link.download = booking.idCardName || `${booking.id}_guest_document${isPdf ? '.pdf' : '.png'}`;
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
   };
 
   return (
@@ -118,7 +122,9 @@ export const IDCardViewerModal = ({ booking, onClose }) => {
             ) : (
               <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '40px' }}>
                 <IdCard size={48} style={{ opacity: 0.4, marginBottom: '10px' }} />
-                <div>No document uploaded yet for this stay.</div>
+                <div>
+                  {resolvedDocId ? 'Loading document preview from cloud storage...' : 'No document uploaded yet for this stay.'}
+                </div>
               </div>
             )}
           </div>

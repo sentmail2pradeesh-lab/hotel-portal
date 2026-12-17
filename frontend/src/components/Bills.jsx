@@ -8,7 +8,7 @@ import { BillInvoiceModal } from './BillInvoiceModal';
 import { Plus, Search, Trash2, Eye, FileText, Edit2 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess, showError } from '../utils/toast';
 
 export const Bills = () => {
   const { bills = [], deleteBill, isRegisterOpen, currentUser, bookings } = useHotel();
@@ -23,26 +23,40 @@ export const Bills = () => {
     if (!b) return false;
     const term = (searchTerm || '').toLowerCase();
     const bId = (b.id || '').toString().toLowerCase();
+    const bNumber = (b.billNumber || '').toString().toLowerCase();
     const bGuest = (b.guestName || '').toString().toLowerCase();
     const bBookingId = (b.bookingId || '').toString().toLowerCase();
-    return bId.includes(term) || bGuest.includes(term) || bBookingId.includes(term);
+    const bRoom = (b.roomNo || '').toString().toLowerCase();
+    return (
+      bId.includes(term) ||
+      bNumber.includes(term) ||
+      bGuest.includes(term) ||
+      bBookingId.includes(term) ||
+      bRoom.includes(term)
+    );
   });
 
-  const handleDeleteBill = (b) => {
+  const handleDeleteBill = async (b) => {
     if (!b || !b.id) return;
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open the shift register to delete room bills.');
       return;
     }
+    const label = b.billNumber || b.id;
     if (confirmDouble(
-      `Are you sure you want to delete bill statement ${b.id} for ${b.guestName || 'Guest'}?`,
-      `PERMANENT DELETION CONFIRMATION: Are you double sure you want to delete bill ${b.id}? This action cannot be undone.`
+      `Are you sure you want to delete bill statement ${label} for ${b.guestName || 'Guest'}?`,
+      `PERMANENT DELETION CONFIRMATION: Are you double sure you want to delete bill ${label}? This action cannot be undone.`
     )) {
-      deleteBill(b.id);
+      const res = await deleteBill(b.id);
+      if (res?.success) {
+        showSuccess('Bill Deleted', `Bill statement ${label} has been deleted.`);
+      } else {
+        showError('Delete Failed', res?.message || 'Could not delete bill.');
+      }
     }
   };
 
-  const totalBilledVolume = safeBillsList.reduce((acc, curr) => acc + (curr.total || 0), 0);
+  const totalBilledVolume = safeBillsList.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
   const avgBillAmount = safeBillsList.length > 0 ? Math.round(totalBilledVolume / safeBillsList.length) : 0;
 
   return (
@@ -140,7 +154,7 @@ export const Bills = () => {
           <Search size={16} color="var(--text-muted)" />
           <input
             type="text"
-            placeholder="Search by bill #, guest name, or stay ID..."
+            placeholder="Search by bill #, guest name, room, or stay ID..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />

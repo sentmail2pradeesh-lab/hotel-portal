@@ -2,38 +2,54 @@ import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { localDateStr, generateId } from '../utils/formatters';
 import { X, Receipt } from 'lucide-react';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess, showError } from '../utils/toast';
 
-export const ExpenseModal = ({ isOpen, onClose }) => {
-  const { addExpense, isRegisterOpen } = useHotel();
+export const ExpenseModal = ({ isOpen, onClose, initialData = null }) => {
+  const { addExpense, updateExpense, isRegisterOpen } = useHotel();
 
-  const [date, setDate] = useState(localDateStr());
-  const [category, setCategory] = useState('Supplies');
-  const [description, setDescription] = useState('');
-  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(initialData?.date ? String(initialData.date).slice(0, 10) : localDateStr());
+  const [category, setCategory] = useState(initialData?.category || 'Supplies');
+  const [description, setDescription] = useState(initialData?.description || '');
+  const [amount, setAmount] = useState(initialData?.amount !== undefined ? String(initialData.amount) : '');
+  const [saving, setSaving] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open the shift register to record outflow.');
       return;
     }
-    if (!description.trim() || !amount) {
-      showWarning('Required Fields', 'Please fill out expense description and amount.');
+    const parsedAmount = parseFloat(amount);
+    if (!description.trim() || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+      showWarning('Invalid Expense Details', 'Please enter a description and an amount greater than ₹0.');
       return;
     }
 
-    addExpense({
-      id: generateId('EXP'),
+    const payload = {
       date,
       category,
       description: description.trim(),
-      amount: parseFloat(amount) || 0
-    });
+      amount: parsedAmount
+    };
 
-    onClose();
+    setSaving(true);
+    try {
+      const res = initialData
+        ? await updateExpense(initialData.id, payload)
+        : await addExpense({ id: generateId('EXP'), ...payload });
+
+      if (!res?.success) {
+        showError('Save Failed', res?.message || 'Could not save expense record.');
+        return;
+      }
+
+      showSuccess(initialData ? 'Expense Updated' : 'Expense Recorded', `${category}: ₹${parsedAmount}`);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -42,7 +58,7 @@ export const ExpenseModal = ({ isOpen, onClose }) => {
         <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Receipt size={22} color="#be123c" />
-            <h2 className="modal-heading">Log Property Expense</h2>
+            <h2 className="modal-heading">{initialData ? 'Edit Property Expense' : 'Log Property Expense'}</h2>
           </div>
           <button className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
@@ -91,6 +107,7 @@ export const ExpenseModal = ({ isOpen, onClose }) => {
             <label className="form-label">Amount (₹)</label>
             <input
               type="number"
+              min="0.01"
               step="0.01"
               className="form-input mono"
               placeholder="0.00"
@@ -101,16 +118,16 @@ export const ExpenseModal = ({ isOpen, onClose }) => {
           </div>
 
           <div className="modal-actions">
-            <button type="button" className="btn-sub" onClick={onClose}>
+            <button type="button" className="btn-sub" onClick={onClose} disabled={saving}>
               Cancel
             </button>
             <button 
               type="submit" 
               className="btn-main"
-              disabled={!isRegisterOpen}
+              disabled={!isRegisterOpen || saving}
               title={isRegisterOpen ? "Record Outflow" : "Shift Register is Closed (View-Only Mode)"}
             >
-              Record Outflow
+              {saving ? 'Saving...' : (initialData ? 'Save Changes' : 'Record Outflow')}
             </button>
           </div>
         </form>

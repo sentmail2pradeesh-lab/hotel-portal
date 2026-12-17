@@ -4,25 +4,32 @@ import { formatCurrency, formatDate, confirmDouble } from '../utils/formatters';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { ExpenseModal } from './ExpenseModal';
-import { Plus, Search, Trash2, Receipt, Tag } from 'lucide-react';
+import { Plus, Search, Trash2, Receipt, Tag, Edit2 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess, showError } from '../utils/toast';
 
 export const Expenses = () => {
   const { expenses, deleteExpense, isRegisterOpen, bookings } = useHotel();
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('All');
 
-  const filteredExpenses = expenses.filter((e) => {
-    const term = (searchTerm || '').toLowerCase();
-    const desc = (e.description || '').toLowerCase();
-    const cat = (e.category || '').toLowerCase();
-    const matchesSearch = desc.includes(term) || cat.includes(term);
-    const matchesCategory = selectedCategory === 'All' || e.category === selectedCategory;
-    return matchesSearch && matchesCategory;
-  });
+  const filteredExpenses = expenses
+    .filter((e) => {
+      const term = (searchTerm || '').toLowerCase();
+      const desc = (e.description || '').toLowerCase();
+      const cat = (e.category || '').toLowerCase();
+      const matchesSearch = desc.includes(term) || cat.includes(term);
+      const matchesCategory = selectedCategory === 'All' || e.category === selectedCategory;
+      return matchesSearch && matchesCategory;
+    })
+    .sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
 
   const getCategoryBadge = (cat) => {
     switch (cat) {
@@ -35,7 +42,7 @@ export const Expenses = () => {
     }
   };
 
-  const totalFilteredOutflow = filteredExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+  const totalFilteredOutflow = filteredExpenses.reduce((acc, curr) => acc + (parseFloat(curr.amount) || 0), 0);
 
   return (
     <div className="expenses-view">
@@ -53,6 +60,7 @@ export const Expenses = () => {
                 showWarning('Shift Register Closed', 'Please open the shift register to log expenses.');
                 return;
               }
+              setEditingExpense(null);
               setIsModalOpen(true);
             }}
             title={isRegisterOpen ? 'Log Expense' : 'Shift Register is Closed (View-Only Mode)'}
@@ -175,6 +183,7 @@ export const Expenses = () => {
                     showWarning('Shift Register Closed', 'Please open the shift register to log expenses.');
                     return;
                   }
+                  setEditingExpense(null);
                   setIsModalOpen(true);
                 }}
                 title={isRegisterOpen ? 'Log First Expense' : 'Shift Register is Closed (View-Only Mode)'}
@@ -229,26 +238,48 @@ export const Expenses = () => {
                         {formatCurrency(exp.amount)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <button 
-                          className="icon-btn"
-                          style={{ color: '#be123c' }}
-                          disabled={!isRegisterOpen}
-                          onClick={() => {
-                            if (!isRegisterOpen) {
-                              showWarning('Shift Register Closed', 'Please open the shift register to delete expense records.');
-                              return;
-                            }
-                            if (confirmDouble(
-                              `Are you sure you want to delete expense record "${exp.description}"?`,
-                              `PERMANENT DELETION CONFIRMATION: Are you double sure you want to delete expense "${exp.description}" (₹${exp.amount})? This cannot be undone.`
-                            )) {
-                              deleteExpense(exp.id);
-                            }
-                          }}
-                          title={isRegisterOpen ? "Delete Expense Record" : "Shift Register is Closed (View-Only Mode)"}
-                        >
-                          <Trash2 size={15} />
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}>
+                          <button
+                            className="icon-btn"
+                            style={{ color: '#0284c7' }}
+                            disabled={!isRegisterOpen}
+                            onClick={() => {
+                              if (!isRegisterOpen) {
+                                showWarning('Shift Register Closed', 'Please open the shift register to edit expense records.');
+                                return;
+                              }
+                              setEditingExpense(exp);
+                            }}
+                            title={isRegisterOpen ? 'Edit Expense Record' : 'Shift Register is Closed (View-Only Mode)'}
+                          >
+                            <Edit2 size={15} />
+                          </button>
+                          <button 
+                            className="icon-btn"
+                            style={{ color: '#be123c' }}
+                            disabled={!isRegisterOpen}
+                            onClick={async () => {
+                              if (!isRegisterOpen) {
+                                showWarning('Shift Register Closed', 'Please open the shift register to delete expense records.');
+                                return;
+                              }
+                              if (confirmDouble(
+                                `Are you sure you want to delete expense record "${exp.description}"?`,
+                                `PERMANENT DELETION CONFIRMATION: Are you double sure you want to delete expense "${exp.description}" (₹${exp.amount})? This cannot be undone.`
+                              )) {
+                                const res = await deleteExpense(exp.id);
+                                if (res?.success) {
+                                  showSuccess('Expense Deleted', `"${exp.description}" removed.`);
+                                } else {
+                                  showError('Delete Failed', res?.message || 'Could not delete expense.');
+                                }
+                              }
+                            }}
+                            title={isRegisterOpen ? "Delete Expense Record" : "Shift Register is Closed (View-Only Mode)"}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -259,10 +290,14 @@ export const Expenses = () => {
         )}
       </div>
 
-      {isModalOpen && (
+      {(isModalOpen || editingExpense) && (
         <ExpenseModal
-          isOpen={isModalOpen}
-          onClose={() => setIsModalOpen(false)}
+          isOpen={isModalOpen || Boolean(editingExpense)}
+          initialData={editingExpense}
+          onClose={() => {
+            setIsModalOpen(false);
+            setEditingExpense(null);
+          }}
         />
       )}
     </div>

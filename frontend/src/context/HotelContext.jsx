@@ -862,32 +862,38 @@ export const HotelProvider = ({ children }) => {
 
   // Expenses Data Actions
   const addExpense = async (newExpense) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const created = await api.createExpense(newExpense);
       setExpenses((prev) => [created, ...prev]);
+      return { success: true, expense: created };
     } catch (err) {
       console.error('Failed to add expense:', err);
+      return { success: false, message: err.message || 'Failed to add expense.' };
     }
   };
 
   const deleteExpense = async (id) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       await api.deleteExpense(id);
       setExpenses((prev) => prev.filter((e) => e.id !== id));
+      return { success: true };
     } catch (err) {
       console.error('Failed to delete expense:', err);
+      return { success: false, message: err.message || 'Failed to delete expense.' };
     }
   };
 
   const updateExpense = async (id, updatedFields) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const updated = await api.updateExpense(id, updatedFields);
       setExpenses((prev) => prev.map((e) => (e.id === id ? updated : e)));
+      return { success: true, expense: updated };
     } catch (err) {
       console.error('Failed to update expense:', err);
+      return { success: false, message: err.message || 'Failed to update expense.' };
     }
   };
 
@@ -907,12 +913,14 @@ export const HotelProvider = ({ children }) => {
   };
 
   const updateBill = async (updatedBill) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const updated = await api.updateBill(updatedBill);
       setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      return { success: true, bill: updated };
     } catch (err) {
       console.error('Failed to update bill:', err);
+      return { success: false, message: err.message || 'Failed to update bill.' };
     }
   };
 
@@ -962,12 +970,14 @@ export const HotelProvider = ({ children }) => {
   };
 
   const deleteBill = async (id) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       await api.deleteBill(id);
       setBills((prev) => prev.filter((b) => b.id !== id));
+      return { success: true };
     } catch (err) {
       console.error('Failed to delete bill:', err);
+      return { success: false, message: err.message || 'Failed to delete bill.' };
     }
   };
 
