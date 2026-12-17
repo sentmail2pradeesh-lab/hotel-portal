@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import readXlsxFile from 'read-excel-file/browser';
 import { useHotel } from '../context/HotelContext';
 import { localDateStr, formatCurrency, formatDate } from '../utils/formatters';
 import { 
@@ -220,29 +221,96 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
     return mapping;
   };
 
-  // Process File
-  const handleFileProcess = (file) => {
+  // Parse .xlsx / .xlsm Excel files client-side via read-excel-file
+  const parseXlsx = async (file) => {
+    const sheets = await readXlsxFile(file);
+    const nonEmptySheet = (sheets || []).find((s) => Array.isArray(s.data) && s.data.length >= 2) || (sheets || [])[0];
+    const rawMatrix = nonEmptySheet?.data || [];
+    const formatCell = (cell) => {
+      if (cell === null || cell === undefined) return '';
+      if (cell instanceof Date) {
+        return !isNaN(cell.getTime()) ? cell.toISOString().slice(0, 10) : '';
+      }
+      return String(cell).trim();
+    };
+    const matrix = rawMatrix
+      .map((row) => (Array.isArray(row) ? row.map(formatCell) : []))
+      .filter((row) => row.some((v) => v.length > 0));
+
+    if (matrix.length === 0) return { headers: [], rows: [] };
+    // Skip single-cell report title banners if followed by a multi-column header row
+    const headerIdx = matrix.findIndex((row) => row.filter((v) => v.length > 0).length >= 2);
+    const startIdx = headerIdx >= 0 ? headerIdx : 0;
+    const headers = matrix[startIdx].map((h, idx) => h || `Column ${idx + 1}`);
+    const rows = [];
+    for (let r = startIdx + 1; r < matrix.length; r++) {
+      const values = matrix[r];
+      if (values.some((v) => v.length > 0)) {
+        const rowObj = {};
+        headers.forEach((h, idx) => {
+          rowObj[h] = values[idx] ?? '';
+        });
+        rows.push(rowObj);
+      }
+    }
+    return { headers, rows };
+  };
+
+  // Process File (.csv or .xlsx)
+  const handleFileProcess = async (file) => {
     if (!file) return;
     setParseError('');
     setImportResult(null);
 
-    if (/\.(xlsx|xls|xlsm)$/i.test(file.name)) {
+    if (/\.xls$/i.test(file.name)) {
       setCsvFile(null);
       setParsedHeaders([]);
       setParsedRows([]);
-      setParseError('Excel (.xlsx/.xls) files cannot be imported directly. In Excel, use File > Save As > CSV (Comma delimited) (.csv) and upload the .csv file.');
+      setParseError('Legacy Excel 97-2003 (.xls) files are not supported directly. In Excel, click File > Save As > Excel Workbook (.xlsx) or CSV (.csv) and upload again.');
+      return;
+    }
+
+    const isXlsxName = /\.(xlsx|xlsm)$/i.test(file.name);
+    if (isXlsxName) {
+      setCsvFile(file);
+      try {
+        const { headers, rows } = await parseXlsx(file);
+        setParsedHeaders(headers);
+        setParsedRows(rows);
+        if (rows.length === 0) {
+          setParseError('No booking rows were found in this Excel (.xlsx) file. Make sure the first sheet has a header row and at least one data row.');
+        } else {
+          setColumnMapping(detectColumns(headers));
+        }
+      } catch (err) {
+        setCsvFile(null);
+        setParsedHeaders([]);
+        setParsedRows([]);
+        setParseError(`Could not read Excel (.xlsx) file: ${err.message || 'Invalid spreadsheet format.'}`);
+      }
       return;
     }
 
     setCsvFile(file);
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       const text = e.target.result;
       if (typeof text === 'string' && text.startsWith('PK')) {
-        setCsvFile(null);
-        setParsedHeaders([]);
-        setParsedRows([]);
-        setParseError('This appears to be a compressed Excel workbook (.xlsx). Please export it as a .csv file first.');
+        try {
+          const { headers, rows } = await parseXlsx(file);
+          setParsedHeaders(headers);
+          setParsedRows(rows);
+          if (rows.length === 0) {
+            setParseError('No booking rows were found in this Excel (.xlsx) file.');
+          } else {
+            setColumnMapping(detectColumns(headers));
+          }
+        } catch (err) {
+          setCsvFile(null);
+          setParsedHeaders([]);
+          setParsedRows([]);
+          setParseError(`Could not read Excel (.xlsx) file: ${err.message || 'Invalid spreadsheet format.'}`);
+        }
         return;
       }
       const { headers, rows } = parseCSV(text);
@@ -255,7 +323,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
       }
     };
     reader.onerror = () => {
-      setParseError('Unable to read the selected file. Please try another .csv file.');
+      setParseError('Unable to read the selected file. Please try another .csv or .xlsx file.');
     };
     reader.readAsText(file);
   };
@@ -455,7 +523,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                 <UploadCloud size={18} />
               </span>
               <h2 className="modal-heading" style={{ margin: 0, fontSize: '19px', fontWeight: 800 }}>
-                Import External Bookings (OYO, OTA & CSV)
+                Import External Bookings (OYO, OTA, CSV &amp; Excel)
               </h2>
               {activeProp && (
                 <span style={{ fontSize: '11px', fontWeight: 800, background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', borderRadius: '6px', padding: '2px 8px' }}>
@@ -571,7 +639,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                 <input
                   type="file"
                   id="csv-file-input"
-                  accept=".csv,text/csv"
+                  accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const f = e.target.files[0];
@@ -593,10 +661,10 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                   <UploadCloud size={28} color="#2563eb" />
                 </div>
                 <h4 style={{ margin: '0 0 6px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
-                  Click to select or drag & drop CSV file here
+                  Click to select or drag & drop CSV or Excel (.xlsx) file here
                 </h4>
                 <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
-                  Supports CSV exports from OYO, MakeMyTrip, Agoda, Booking.com, or Excel (.csv)
+                  Supports CSV and Excel (.xlsx) exports from OYO, MakeMyTrip, Agoda, Booking.com
                 </p>
               </div>
             ) : (

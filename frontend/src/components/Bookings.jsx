@@ -616,9 +616,9 @@ export const Bookings = () => {
               setIsImportModalOpen(true);
             }}
             style={{ height: '44px', padding: '0 14px', fontSize: '13px', gap: '6px' }}
-            title={viewAll ? 'Select a single property to import bookings' : (isRegisterOpen ? 'Import bookings from OYO or CSV file' : 'Shift Register is Closed (View-Only Mode)')}
+            title={viewAll ? 'Select a single property to import bookings' : (isRegisterOpen ? 'Import bookings from OYO, CSV, or Excel (.xlsx) file' : 'Shift Register is Closed (View-Only Mode)')}
           >
-            <UploadCloud size={16} color="#0284c7" /> Import OYO / CSV
+            <UploadCloud size={16} color="#0284c7" /> Import OYO / CSV / Excel
           </button>
         </PageHeaderActions>
       </div>
