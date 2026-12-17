@@ -17,7 +17,6 @@ import { CreateBookingPage } from './components/CreateBookingPage';
 import { ConnectingScreen } from './components/ConnectingScreen';
 import { CommandPalette } from './components/CommandPalette';
 import { TapeChart } from './components/TapeChart/TapeChart';
-import { HousekeepingBoard } from './components/Housekeeping/HousekeepingBoard';
 import { Lock } from 'lucide-react';
 
 const FeatureRoute = ({ feature, children }) => {
@@ -97,7 +96,6 @@ const AppContent = () => {
             <Route path="/" element={<Navigate to="/overview" replace />} />
             <Route path="/overview" element={<Overview />} />
             <Route path="/tape-chart" element={<TapeChart />} />
-            <Route path="/housekeeping" element={<HousekeepingBoard />} />
             <Route path="/bookings" element={<FeatureRoute feature="bookings"><Bookings /></FeatureRoute>} />
             <Route path="/create-booking" element={<FeatureRoute feature="bookings"><CreateBookingPage /></FeatureRoute>} />
             <Route path="/expenses" element={<FeatureRoute feature="expenses"><Expenses /></FeatureRoute>} />

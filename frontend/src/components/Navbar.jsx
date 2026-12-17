@@ -17,8 +17,7 @@ import {
   Check,
   Edit2,
   UserPlus,
-  Calendar,
-  Sparkles
+  Calendar
 } from 'lucide-react';
 import { useHotel } from '../context/HotelContext';
 import { AddPropertyModal } from './AddPropertyModal';
@@ -73,7 +72,6 @@ export const Navbar = () => {
   const allNavItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, feature: 'overview' },
     { id: 'tape-chart', label: 'Tape Chart', icon: Calendar, feature: 'overview' },
-    { id: 'housekeeping', label: 'Housekeeping', icon: Sparkles, feature: 'overview' },
     { id: 'bookings', label: 'Bookings', icon: BookOpen, feature: 'bookings' },
     { id: 'expenses', label: 'Daily expenses', icon: Receipt, feature: 'expenses' },
     { id: 'bills', label: 'Bills & add-ons', icon: FileText, feature: 'bills' },

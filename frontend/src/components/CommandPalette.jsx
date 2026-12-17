@@ -15,7 +15,6 @@ import {
   User, 
   BedDouble,
   Calendar,
-  Sparkles,
   Moon
 } from 'lucide-react';
 import { useHotel } from '../context/HotelContext';
@@ -190,13 +189,6 @@ export const CommandPalette = () => {
                   <Calendar size={16} />
                 </div>
                 <span className="cmd-item-title">Reservation Tape Chart (Gantt Rack)</span>
-              </Command.Item>
-
-              <Command.Item onSelect={() => handleSelectTab('housekeeping')} className="cmd-item">
-                <div className="cmd-item-icon blue">
-                  <Sparkles size={16} />
-                </div>
-                <span className="cmd-item-title">Housekeeping Cleanliness Board</span>
               </Command.Item>
 
               {canAccess('bookings') && (
