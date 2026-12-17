@@ -863,5 +863,37 @@ def test_bulk_import_bookings(client):
     assert second_bk["totalAmount"] == 3600.0
     assert second_bk["paidVia"] == "Pending"
 
+    # Manager and Admin roles can also bulk-import for their assigned property
+    mgr_create = client.post("/api/managers/create", json={
+        "name": "CSV Import Manager",
+        "email": "csv_mgr@hotel.com",
+        "propertyId": firm_id,
+        "tempPassword": "MgrCsvPassword1",
+        "role": "Manager"
+    }, headers=headers)
+    assert mgr_create.status_code == 200
+
+    mgr_login = client.post("/api/auth/manager/login", json={
+        "identity": "csv_mgr@hotel.com",
+        "password": "MgrCsvPassword1"
+    })
+    assert mgr_login.status_code == 200
+    mgr_headers = {"Authorization": f"Bearer {mgr_login.json()['token']}", "X-Property-ID": firm_id}
+
+    mgr_import = client.post("/api/bookings/bulk-import", json={
+        "bookings": [{
+            "manualId": "MGR-CSV-001",
+            "guestName": "Manager Imported Guest",
+            "checkIn": today_str,
+            "checkOut": checkout_str,
+            "amountPaid": 2200.0,
+            "paidVia": "Cash",
+            "bookingType": "OTA"
+        }]
+    }, headers=mgr_headers)
+    assert mgr_import.status_code == 200, mgr_import.text
+    assert mgr_import.json()["importedCount"] == 1
+
+
 
 

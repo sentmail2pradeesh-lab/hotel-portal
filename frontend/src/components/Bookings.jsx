@@ -605,23 +605,21 @@ export const Bookings = () => {
           <p className="page-subheading">Manage upcoming arrivals, active in-house guests, and completed stay logs for this property.</p>
         </div>
         <PageHeaderActions disableNewBooking={viewAll}>
-          {(isSuperAdmin || isAdmin) && (
-            <button
-              className="btn-sub"
-              disabled={!isRegisterOpen}
-              onClick={() => {
-                if (!isRegisterOpen) {
-                  showWarning('Shift Register Closed', 'Please open shift register to import external bookings.');
-                  return;
-                }
-                setIsImportModalOpen(true);
-              }}
-              style={{ height: '44px', padding: '0 14px', fontSize: '13px', gap: '6px' }}
-              title={isRegisterOpen ? 'Import bookings from OYO or CSV file' : 'Shift Register is Closed (View-Only Mode)'}
-            >
-              <UploadCloud size={16} color="#0284c7" /> Import OYO / CSV
-            </button>
-          )}
+          <button
+            className="btn-sub"
+            disabled={!isRegisterOpen || viewAll}
+            onClick={() => {
+              if (!isRegisterOpen) {
+                showWarning('Shift Register Closed', 'Please open shift register to import external bookings.');
+                return;
+              }
+              setIsImportModalOpen(true);
+            }}
+            style={{ height: '44px', padding: '0 14px', fontSize: '13px', gap: '6px' }}
+            title={viewAll ? 'Select a single property to import bookings' : (isRegisterOpen ? 'Import bookings from OYO or CSV file' : 'Shift Register is Closed (View-Only Mode)')}
+          >
+            <UploadCloud size={16} color="#0284c7" /> Import OYO / CSV
+          </button>
         </PageHeaderActions>
       </div>
 

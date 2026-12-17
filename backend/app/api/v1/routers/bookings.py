@@ -261,14 +261,16 @@ def bulk_import_bookings(
                 mgr = db.query(ManagerAccount).filter(ManagerAccount.id == manager_id).first()
                 if mgr:
                     caller_role = mgr.role
+            elif payload.get("firm_id"):
+                caller_role = "Property"
         except Exception:
             pass
 
-    is_authorized = caller_role in ["Overall Admin", "Super Admin", "Admin"]
-    if not is_authorized:
+    allowed_roles = ["Overall Admin", "Super Admin", "Admin", "Manager", "Property Manager", "Property"]
+    if caller_role not in allowed_roles:
         raise HTTPException(
             status_code=403,
-            detail="Only Super Admin and Admin accounts are authorized to import external booking files."
+            detail="Unauthorized to import external booking files."
         )
 
     if not req.bookings:
