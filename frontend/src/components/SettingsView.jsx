@@ -184,6 +184,7 @@ export const SettingsView = () => {
   // Staff Credentials Vault State (Super Admin)
   const [staffList, setStaffList] = useState([]);
   const [staffLoading, setStaffLoading] = useState(false);
+  const [vaultScope, setVaultScope] = useState('property'); // 'property' | 'all'
   const [vaultCopiedId, setVaultCopiedId] = useState(null);
   const [impersonatingId, setImpersonatingId] = useState(null);
 
@@ -2017,7 +2018,28 @@ Login Portal: ${loginUrl}
               </div>
             </div>
 
-            {/* Dual Password Banner */}
+            {/* Scope Toggle + Dual Password Banner */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Filter Accounts:</span>
+              <button
+                type="button"
+                className={vaultScope === 'property' ? 'btn-main' : 'btn-sub'}
+                onClick={() => setVaultScope('property')}
+                style={{ padding: '6px 12px', fontSize: '12px' }}
+              >
+                {activeProperty?.propertyCode ? `[${activeProperty.propertyCode}] ` : ''}
+                {activeProperty?.firmName || 'Selected Property'} ({staffList.filter(m => m.propertyId === activePropertyId).length})
+              </button>
+              <button
+                type="button"
+                className={vaultScope === 'all' ? 'btn-main' : 'btn-sub'}
+                onClick={() => setVaultScope('all')}
+                style={{ padding: '6px 12px', fontSize: '12px' }}
+              >
+                All Properties ({staffList.length})
+              </button>
+            </div>
+
             <div style={{
               background: '#ecfdf5',
               border: '1px solid #a7f3d0',
@@ -2036,17 +2058,48 @@ Login Portal: ${loginUrl}
               </span>
             </div>
 
-            {staffLoading ? (
-              <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                Loading staff vault records...
-              </div>
-            ) : staffList.length === 0 ? (
-              <div className="empty-state" style={{ padding: '40px 0' }}>
-                <p>No staff members provisioned yet. Click "Provision Admin / Manager" to get started.</p>
-              </div>
-            ) : (
+            {(() => {
+              const filteredStaffList = vaultScope === 'all'
+                ? staffList
+                : staffList.filter(m => m.propertyId === activePropertyId);
+
+              if (staffLoading) {
+                return (
+                  <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                    Loading staff vault records...
+                  </div>
+                );
+              }
+
+              if (staffList.length === 0) {
+                return (
+                  <div className="empty-state" style={{ padding: '40px 0' }}>
+                    <p>No staff members provisioned yet. Click "Provision Admin / Manager" to get started.</p>
+                  </div>
+                );
+              }
+
+              if (filteredStaffList.length === 0) {
+                return (
+                  <div className="empty-state" style={{ padding: '40px 0' }}>
+                    <p style={{ margin: '0 0 10px 0' }}>
+                      No login accounts assigned to {activeProperty?.propertyCode ? `[${activeProperty.propertyCode}] ` : ''}{activeProperty?.firmName || 'this property'}.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-sub"
+                      onClick={() => setVaultScope('all')}
+                      style={{ padding: '7px 14px', fontSize: '12px' }}
+                    >
+                      Show All Properties ({staffList.length})
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {staffList.map((m) => {
+                {filteredStaffList.map((m) => {
                   const isAdminUser = m.role === 'Admin';
                   return (
                     <div
@@ -2163,7 +2216,8 @@ Login Portal: ${loginUrl}
                   );
                 })}
               </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       )}
@@ -2651,7 +2705,10 @@ Login Portal: ${loginUrl}
       {showCreateManagerModal && (
         <CreateManagerModal
           isOpen={showCreateManagerModal}
-          onClose={() => setShowCreateManagerModal(false)}
+          onClose={() => {
+            setShowCreateManagerModal(false);
+            if (section === 'vault') fetchStaffVault();
+          }}
         />
       )}
 

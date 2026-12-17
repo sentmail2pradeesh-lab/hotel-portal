@@ -25,7 +25,7 @@ const ROLE_OPTIONS = [
 ];
 
 export const CreateManagerModal = ({ isOpen, onClose }) => {
-  const { propertiesList, createManager, addEmployee, isSuperAdmin, impersonateUser } = useHotel();
+  const { propertiesList, activePropertyId, createManager, addEmployee, isSuperAdmin, impersonateUser } = useHotel();
 
   const [activeTab, setActiveTab] = useState('create'); // 'create' | 'list'
   const [selectedPropertyId, setSelectedPropertyId] = useState('');
@@ -33,6 +33,7 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('Manager'); // one of ROLE_OPTIONS
   const [staffSaved, setStaffSaved] = useState('');
+  const [autoCloseSeconds, setAutoCloseSeconds] = useState(null);
   const isLoginRole = ROLE_OPTIONS.find(r => r.value === role)?.account ?? true;
   const [tempPassword, setTempPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -66,14 +67,54 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
     }
   }, []);
 
-  const effectivePropertyId = selectedPropertyId || (propertiesList[0] ? propertiesList[0].firmId : '');
+  const effectivePropertyId = selectedPropertyId || activePropertyId || (propertiesList[0] ? propertiesList[0].firmId : '');
+
+  useEffect(() => {
+    if (isOpen) {
+      setStaffSaved('');
+      setAutoCloseSeconds(null);
+      setError('');
+      setSuccessData(null);
+      setName('');
+      setEmail('');
+      fetchManagers();
+    } else {
+      setStaffSaved('');
+      setAutoCloseSeconds(null);
+    }
+  }, [isOpen, fetchManagers]);
 
   useEffect(() => {
     if (isOpen) {
       generateRandomPassword();
-      fetchManagers();
     }
-  }, [isOpen, generateRandomPassword, fetchManagers]);
+  }, [isOpen, generateRandomPassword]);
+
+  // Automatically close the modal 5 seconds after adding Front Desk / House Keeping staff
+  useEffect(() => {
+    if (!isOpen || !staffSaved) {
+      setAutoCloseSeconds(null);
+      return undefined;
+    }
+    setAutoCloseSeconds(5);
+    const intervalId = window.setInterval(() => {
+      setAutoCloseSeconds((prev) => {
+        if (prev === null || prev <= 1) {
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    const closeTimerId = window.setTimeout(() => {
+      setStaffSaved('');
+      setAutoCloseSeconds(null);
+      onClose();
+    }, 5000);
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(closeTimerId);
+    };
+  }, [isOpen, staffSaved, onClose]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -425,8 +466,15 @@ Login Portal: ${loginUrl}
                 </div>
 
                 {staffSaved && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px', borderRadius: 'var(--radius-md)', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', fontSize: '13px', fontWeight: 600 }}>
-                    <CheckCircle2 size={15} /> {staffSaved}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '10px 12px', borderRadius: 'var(--radius-md)', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', fontSize: '13px', fontWeight: 600 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <CheckCircle2 size={15} /> {staffSaved}
+                    </span>
+                    {autoCloseSeconds !== null && (
+                      <span style={{ fontSize: '11px', color: '#065f46', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        Closing in {Math.max(1, autoCloseSeconds)}s...
+                      </span>
+                    )}
                   </div>
                 )}
 
