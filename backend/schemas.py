@@ -268,6 +268,7 @@ class BillBase(BaseModel):
     id: Optional[str] = None
     billNumber: Optional[str] = None
     propertyName: Optional[str] = None
+    folioType: Optional[str] = "Folio A (Master / Room Tariff)"
     bookingId: Optional[str] = None
     guestName: str
     roomNo: str
@@ -282,6 +283,7 @@ class BillCreate(BillBase):
 class BillUpdate(BaseModel):
     billNumber: Optional[str] = None
     propertyName: Optional[str] = None
+    folioType: Optional[str] = None
     guestName: Optional[str] = None
     roomNo: Optional[str] = None
     roomCharge: Optional[float] = None

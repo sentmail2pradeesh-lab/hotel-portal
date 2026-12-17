@@ -8,6 +8,7 @@ import { BillInvoiceModal } from './BillInvoiceModal';
 import { Plus, Search, Trash2, Eye, FileText, Edit2 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
+import { showWarning } from '../utils/toast';
 
 export const Bills = () => {
   const { bills = [], deleteBill, isRegisterOpen, currentUser, bookings } = useHotel();
@@ -30,7 +31,7 @@ export const Bills = () => {
   const handleDeleteBill = (b) => {
     if (!b || !b.id) return;
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open the shift register to delete room bills.');
+      showWarning('Shift Register Closed', 'Please open the shift register to delete room bills.');
       return;
     }
     if (confirmDouble(
@@ -59,7 +60,7 @@ export const Bills = () => {
             disabled={!isRegisterOpen}
             onClick={() => {
               if (!isRegisterOpen) {
-                alert('Shift Register is Closed. Please open the shift register to create new bills.');
+                showWarning('Shift Register Closed', 'Please open the shift register to create new bills.');
                 return;
               }
               setEditingBill(null);
@@ -163,7 +164,7 @@ export const Bills = () => {
                 disabled={!isRegisterOpen}
                 onClick={() => {
                   if (!isRegisterOpen) {
-                    alert('Shift Register is Closed. Please open the shift register to issue bills.');
+                    showWarning('Shift Register Closed', 'Please open the shift register to issue bills.');
                     return;
                   }
                   setEditingBill(null);
@@ -200,6 +201,11 @@ export const Bills = () => {
                   <tr key={b.id}>
                     <td>
                       <span className="tag-badge" style={{ fontWeight: 800 }}>{b.billNumber || b.id}</span>
+                      {b.folioType && (
+                        <div style={{ fontSize: '10.5px', color: b.folioType.includes('Folio B') ? '#0284c7' : '#059669', fontWeight: 700, marginTop: '3px' }}>
+                          {b.folioType.includes('Folio B') ? 'Folio B (Incidentals)' : 'Folio A (Master)'}
+                        </div>
+                      )}
                       <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginTop: '2px' }}>
                         {b.propertyName || currentUser?.firmName || 'Cardelia Hotel'}
                       </div>
@@ -241,7 +247,7 @@ export const Bills = () => {
                           disabled={!isRegisterOpen}
                           onClick={() => {
                             if (!isRegisterOpen) {
-                              alert('Shift Register is Closed. Please open the shift register to edit bills.');
+                              showWarning('Shift Register Closed', 'Please open the shift register to edit bills.');
                               return;
                             }
                             setEditingBill(b);

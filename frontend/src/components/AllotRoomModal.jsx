@@ -3,6 +3,7 @@ import { useHotel } from '../context/HotelContext';
 import { formatDate, calculateNights } from '../utils/formatters';
 import { BedDouble, Users, Calendar, ShieldCheck, X, CheckCircle2, LogIn, AlertCircle } from 'lucide-react';
 import { api } from '../services/api';
+import { showWarning, showSuccess } from '../utils/toast';
 
 export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
   const { allotRoom, isRegisterOpen, roomsList } = useHotel();
@@ -50,11 +51,11 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
 
   const handleAllot = async (checkInImmediately = false) => {
     if (!selectedRoom) {
-      alert('Please select a room suite to allot.');
+      showWarning('Room Selection Required', 'Please select a room suite to allot.');
       return;
     }
     if (!isRegisterOpen && checkInImmediately) {
-      alert('Shift Register is closed. Please open shift register before checking in.');
+      showWarning('Shift Register Closed', 'Please open shift register before checking in.');
       return;
     }
 

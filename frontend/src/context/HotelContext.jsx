@@ -1,15 +1,19 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
-import { api } from '../services/api';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { api, API_BASE_URL } from '../services/api';
+import { toast, showError, showWarning } from '../utils/toast';
 
 const HotelContext = createContext();
 
 export const HotelProvider = ({ children }) => {
-  const [activeTab, setActiveTabState] = useState(() => {
-    if (typeof window !== 'undefined' && window.location.hash) {
-      return window.location.hash.replace('#', '') || 'overview';
-    }
-    return 'overview';
-  });
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  // Route-based active tab derivation
+  const activeTab = useMemo(() => {
+    const raw = location.pathname.replace(/^\/+/, '');
+    return raw || 'overview';
+  }, [location.pathname]);
   const [manager, setManager] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -67,7 +71,7 @@ export const HotelProvider = ({ children }) => {
 
   const openNewBookingModal = useCallback((initialData = null) => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open the shift register to add a new booking.');
+      showWarning('Shift Register is Closed', 'Please open the shift register to add a new booking.');
       return;
     }
     setBookingModalInitialData(initialData);
@@ -130,60 +134,37 @@ export const HotelProvider = ({ children }) => {
     localStorage.setItem('frontdesk_active_firm_id', firmId);
   };
 
-  const [previousTab, setPreviousTab] = useState('overview');
   const [createBookingData, setCreateBookingData] = useState(null);
 
-  // Sync active tab with browser history (popstate listener)
-  const setActiveTab = (tabName, replaceHistory = false) => {
-    setActiveTabState((current) => {
-      if (current !== tabName) {
-        setPreviousTab(current);
-      }
-      return tabName;
-    });
-    const hash = '#' + tabName;
-    if (replaceHistory) {
-      window.history.replaceState({ tab: tabName }, '', hash);
-    } else {
-      window.history.pushState({ tab: tabName }, '', hash);
-    }
-  };
+  // Declarative navigation synchronized with React Router
+  const setActiveTab = useCallback((tabName, replaceHistory = false) => {
+    const path = tabName === 'overview' ? '/overview' : `/${tabName}`;
+    navigate(path, { replace: replaceHistory });
+  }, [navigate]);
 
-  const goBack = () => {
-    if (previousTab && previousTab !== activeTab) {
-      setActiveTab(previousTab);
-    } else if (window.history.length > 1) {
-      window.history.back();
+  const goBack = useCallback(() => {
+    if (window.history.length > 1) {
+      navigate(-1);
     } else {
-      setActiveTab('overview');
+      navigate('/overview');
     }
-  };
+  }, [navigate]);
 
-  const navigateToCreateBooking = (initialData = null) => {
+  const navigateToCreateBooking = useCallback((initialData = null) => {
     setCreateBookingData(initialData);
-    setActiveTab('create-booking');
-  };
+    navigate('/create-booking');
+  }, [navigate]);
 
+  // Handle legacy hash routing if arriving via an old bookmarked hash
   useEffect(() => {
-    const handlePopState = (event) => {
-      if (event.state && event.state.tab) {
-        setActiveTabState(event.state.tab);
-      } else {
-        const hash = window.location.hash.replace('#', '');
-        setActiveTabState(hash || 'overview');
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const hashTab = window.location.hash.replace('#', '');
+      const validTabs = ['overview', 'bookings', 'create-booking', 'expenses', 'bills', 'guest-ids', 'reports', 'settings'];
+      if (validTabs.includes(hashTab)) {
+        navigate(`/${hashTab}`, { replace: true });
       }
-    };
-
-    const initialHash = window.location.hash.replace('#', '');
-    if (!initialHash) {
-      window.history.replaceState({ tab: 'overview' }, '', '#overview');
-    } else {
-      window.history.replaceState({ tab: initialHash }, '', '#' + initialHash);
     }
-
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [navigate]);
 
   // Fetch all operational property data in a single atomic payload from API
   const refreshPropertyData = useCallback(async () => {
@@ -318,6 +299,44 @@ export const HotelProvider = ({ children }) => {
     };
   }, [manager, activePropertyId, refreshPropertyData]);
 
+  // Real-Time Multi-Clerk Synchronization (SSE)
+  useEffect(() => {
+    if (!activePropertyId || !manager) return;
+    const token = localStorage.getItem('frontdesk_jwt_token');
+    if (!token) return;
+
+    let eventSource = null;
+    try {
+      const sseBase = API_BASE_URL.replace(/\/api$/, '');
+      const sseUrl = `${sseBase}/api/v1/events/stream/${encodeURIComponent(activePropertyId)}?token=${encodeURIComponent(token)}`;
+      eventSource = new EventSource(sseUrl);
+
+      const handleRemoteUpdate = () => {
+        refreshPropertyData();
+      };
+
+      eventSource.addEventListener('BOOKING_CREATED', handleRemoteUpdate);
+      eventSource.addEventListener('BOOKING_UPDATED', handleRemoteUpdate);
+      eventSource.addEventListener('CHECK_IN', handleRemoteUpdate);
+      eventSource.addEventListener('CHECK_OUT', handleRemoteUpdate);
+      eventSource.addEventListener('ROOM_ALLOTTED', handleRemoteUpdate);
+      eventSource.addEventListener('ROOM_CLEANLINESS_UPDATED', handleRemoteUpdate);
+      eventSource.addEventListener('NIGHT_AUDIT_COMPLETED', handleRemoteUpdate);
+
+      eventSource.onerror = () => {
+        // Automatically reconnects via standard EventSource mechanism
+      };
+    } catch (e) {
+      console.warn('SSE subscription notice:', e);
+    }
+
+    return () => {
+      if (eventSource) {
+        eventSource.close();
+      }
+    };
+  }, [activePropertyId, manager, refreshPropertyData]);
+
   const logout = useCallback(() => {
     localStorage.removeItem('frontdesk_jwt_token');
     localStorage.removeItem('frontdesk_active_firm_id');
@@ -326,12 +345,9 @@ export const HotelProvider = ({ children }) => {
     setManager(null);
     setPropertiesList([]);
     setActivePropertyIdState('');
-    setActiveTabState('overview');
-    if (typeof window !== 'undefined') {
-      window.history.replaceState({ tab: 'overview' }, '', '#overview');
-    }
+    navigate('/overview', { replace: true });
     setAuthNotice('');
-  }, []);
+  }, [navigate]);
 
   // Inactivity timeout
   const [lastActivity, setLastActivity] = useState(() => Date.now());
@@ -557,7 +573,7 @@ export const HotelProvider = ({ children }) => {
 
   const checkRegisterOpen = () => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open the shift register to perform operations.');
+      showWarning('Shift Register is Closed', 'Please open the shift register to perform front desk operations.');
       return false;
     }
     return true;
@@ -722,7 +738,7 @@ export const HotelProvider = ({ children }) => {
         window.location.reload();
       }
     } catch (err) {
-      alert(err.message || 'Failed to switch view.');
+      showError(err.message || 'Failed to switch view.');
     }
   };
 
@@ -746,7 +762,7 @@ export const HotelProvider = ({ children }) => {
       return created;
     } catch (err) {
       console.error('Failed to add booking:', err);
-      alert(err.message || 'Failed to add booking.');
+      showError(err.message || 'Failed to add booking.');
       throw err;
     }
   };
@@ -764,7 +780,7 @@ export const HotelProvider = ({ children }) => {
       return res;
     } catch (err) {
       console.error('Failed to bulk import bookings:', err);
-      alert(err.message || 'Failed to import external bookings.');
+      showError(err.message || 'Failed to import external bookings.');
       throw err;
     }
   };
@@ -776,7 +792,7 @@ export const HotelProvider = ({ children }) => {
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? confirmed : b)));
     } catch (err) {
       console.error('Failed to confirm booking:', err);
-      alert(err.message || 'Failed to confirm booking.');
+      showError(err.message || 'Failed to confirm booking.');
     }
   };
 
@@ -787,7 +803,7 @@ export const HotelProvider = ({ children }) => {
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? checkedIn : b)));
     } catch (err) {
       console.error('Failed to check in booking:', err);
-      alert(err.message || 'Failed to check in booking.');
+      showError(err.message || 'Failed to check in booking.');
     }
   };
 
@@ -799,7 +815,7 @@ export const HotelProvider = ({ children }) => {
       return updated;
     } catch (err) {
       console.error('Failed to allot room:', err);
-      alert(err.message || 'Failed to allot room.');
+      showError(err.message || 'Failed to allot room.');
       throw err;
     }
   };
@@ -811,7 +827,7 @@ export const HotelProvider = ({ children }) => {
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? checkedOut : b)));
     } catch (err) {
       console.error('Failed to check out booking:', err);
-      alert(err.message || 'Failed to check out booking.');
+      showError(err.message || 'Failed to check out booking.');
     }
   };
 
@@ -830,7 +846,7 @@ export const HotelProvider = ({ children }) => {
       }
     } catch (err) {
       console.error('Failed to process early check out:', err);
-      alert(err.message || 'Failed to process early check out.');
+      showError(err.message || 'Failed to process early check out.');
     }
   };
 
@@ -843,7 +859,7 @@ export const HotelProvider = ({ children }) => {
       return updated;
     } catch (err) {
       console.error('Failed to update booking:', err);
-      alert(err.message || 'Failed to update booking.');
+      showError(err.message || 'Failed to update booking.');
       throw err;
     }
   };
@@ -899,7 +915,7 @@ export const HotelProvider = ({ children }) => {
       return created;
     } catch (err) {
       console.error('Failed to add bill:', err);
-      alert(err.message || 'Failed to save bill.');
+      showError(err.message || 'Failed to save bill.');
       return false;
     }
   };
@@ -1101,7 +1117,6 @@ export const HotelProvider = ({ children }) => {
         bookingModalInitialData,
         openNewBookingModal,
         closeBookingModal,
-        previousTab,
         goBack,
         createBookingData,
         setCreateBookingData,

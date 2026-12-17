@@ -1,4 +1,6 @@
 import React from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { Toaster } from 'sonner';
 import { HotelProvider, useHotel } from './context/HotelContext';
 import { Navbar } from './components/Navbar';
 import { TopHeader } from './components/TopHeader';
@@ -13,31 +15,17 @@ import { AuthView } from './components/AuthView';
 import { BookingModal } from './components/BookingModal';
 import { CreateBookingPage } from './components/CreateBookingPage';
 import { ConnectingScreen } from './components/ConnectingScreen';
+import { CommandPalette } from './components/CommandPalette';
+import { TapeChart } from './components/TapeChart/TapeChart';
+import { HousekeepingBoard } from './components/Housekeeping/HousekeepingBoard';
 import { Lock } from 'lucide-react';
 
-const MainView = () => {
-  const { activeTab } = useHotel();
-
-  switch (activeTab) {
-    case 'overview':
-      return <Overview />;
-    case 'bookings':
-      return <Bookings />;
-    case 'create-booking':
-      return <CreateBookingPage />;
-    case 'expenses':
-      return <Expenses />;
-    case 'bills':
-      return <Bills />;
-    case 'guest-ids':
-      return <GuestIDCards />;
-    case 'settings':
-      return <SettingsView />;
-    case 'reports':
-      return <Reports />;
-    default:
-      return <Overview />;
+const FeatureRoute = ({ feature, children }) => {
+  const { canAccess } = useHotel();
+  if (feature && !canAccess(feature)) {
+    return <Navigate to="/overview" replace />;
   }
+  return children;
 };
 
 const AppContent = () => {
@@ -45,7 +33,6 @@ const AppContent = () => {
     isAuthenticated, 
     isAuthLoading, 
     setIsAuthLoading,
-    retryAuth,
     isRegisterOpen,
     isImpersonating,
     currentUser,
@@ -58,18 +45,28 @@ const AppContent = () => {
   if (isAuthLoading) {
     return (
       <ConnectingScreen
-        onRetry={retryAuth}
         onSkipToAuth={() => setIsAuthLoading(false)}
       />
     );
   }
 
   if (!isAuthenticated) {
-    return <AuthView />;
+    return (
+      <>
+        <Toaster position="top-right" richColors closeButton theme="dark" />
+        <AuthView />
+      </>
+    );
   }
 
   return (
     <div className="app-container">
+      {/* Global Notifications */}
+      <Toaster position="top-right" richColors closeButton theme="dark" />
+
+      {/* Front Desk Universal Command Palette (Ctrl + K) */}
+      <CommandPalette />
+
       <Navbar />
       <div className="app-main-wrapper">
         <TopHeader />
@@ -96,7 +93,20 @@ const AppContent = () => {
           </div>
         )}
         <main className="view-body">
-          <MainView />
+          <Routes>
+            <Route path="/" element={<Navigate to="/overview" replace />} />
+            <Route path="/overview" element={<Overview />} />
+            <Route path="/tape-chart" element={<TapeChart />} />
+            <Route path="/housekeeping" element={<HousekeepingBoard />} />
+            <Route path="/bookings" element={<FeatureRoute feature="bookings"><Bookings /></FeatureRoute>} />
+            <Route path="/create-booking" element={<FeatureRoute feature="bookings"><CreateBookingPage /></FeatureRoute>} />
+            <Route path="/expenses" element={<FeatureRoute feature="expenses"><Expenses /></FeatureRoute>} />
+            <Route path="/bills" element={<FeatureRoute feature="bills"><Bills /></FeatureRoute>} />
+            <Route path="/guest-ids" element={<FeatureRoute feature="guest_ids"><GuestIDCards /></FeatureRoute>} />
+            <Route path="/reports" element={<FeatureRoute feature="reports"><Reports /></FeatureRoute>} />
+            <Route path="/settings" element={<SettingsView />} />
+            <Route path="*" element={<Navigate to="/overview" replace />} />
+          </Routes>
         </main>
       </div>
 

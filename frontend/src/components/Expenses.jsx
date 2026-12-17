@@ -7,6 +7,7 @@ import { ExpenseModal } from './ExpenseModal';
 import { Plus, Search, Trash2, Receipt, Tag } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
+import { showWarning } from '../utils/toast';
 
 export const Expenses = () => {
   const { expenses, deleteExpense, isRegisterOpen, bookings } = useHotel();
@@ -49,7 +50,7 @@ export const Expenses = () => {
             disabled={!isRegisterOpen}
             onClick={() => {
               if (!isRegisterOpen) {
-                alert('Shift Register is Closed. Please open the shift register to log expenses.');
+                showWarning('Shift Register Closed', 'Please open the shift register to log expenses.');
                 return;
               }
               setIsModalOpen(true);
@@ -171,7 +172,7 @@ export const Expenses = () => {
                 disabled={!isRegisterOpen}
                 onClick={() => {
                   if (!isRegisterOpen) {
-                    alert('Shift Register is Closed. Please open the shift register to log expenses.');
+                    showWarning('Shift Register Closed', 'Please open the shift register to log expenses.');
                     return;
                   }
                   setIsModalOpen(true);
@@ -234,7 +235,7 @@ export const Expenses = () => {
                           disabled={!isRegisterOpen}
                           onClick={() => {
                             if (!isRegisterOpen) {
-                              alert('Shift Register is Closed. Please open the shift register to delete expense records.');
+                              showWarning('Shift Register Closed', 'Please open the shift register to delete expense records.');
                               return;
                             }
                             if (confirmDouble(

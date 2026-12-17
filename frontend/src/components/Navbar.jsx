@@ -16,7 +16,9 @@ import {
   Plus,
   Check,
   Edit2,
-  UserPlus
+  UserPlus,
+  Calendar,
+  Sparkles
 } from 'lucide-react';
 import { useHotel } from '../context/HotelContext';
 import { AddPropertyModal } from './AddPropertyModal';
@@ -70,6 +72,8 @@ export const Navbar = () => {
   // Filter navigation items by active user role permissions & feature toggles
   const allNavItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, feature: 'overview' },
+    { id: 'tape-chart', label: 'Tape Chart', icon: Calendar, feature: 'overview' },
+    { id: 'housekeeping', label: 'Housekeeping', icon: Sparkles, feature: 'overview' },
     { id: 'bookings', label: 'Bookings', icon: BookOpen, feature: 'bookings' },
     { id: 'expenses', label: 'Daily expenses', icon: Receipt, feature: 'expenses' },
     { id: 'bills', label: 'Bills & add-ons', icon: FileText, feature: 'bills' },

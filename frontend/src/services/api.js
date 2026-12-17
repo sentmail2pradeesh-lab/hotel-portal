@@ -13,7 +13,7 @@ const getApiBaseUrl = () => {
   return 'https://hotel-portal-tfn9.onrender.com/api';
 };
 
-const API_BASE_URL = getApiBaseUrl();
+export const API_BASE_URL = getApiBaseUrl();
 
 // Safe JSON parser preventing "Unexpected token '<', '<!doctype '..." crashes on HTML error responses
 export async function parseJsonResponse(res, fallbackMessage = 'Request failed.') {
@@ -623,6 +623,21 @@ export const api = {
     return await apiFetch('/bookings/check-auto-archive', {
       method: 'POST'
     }, 2, 'Failed to check auto-archive.');
+  },
+
+  // Housekeeping Cleanliness & Operations
+  async updateRoomCleanliness(roomNumber, cleanlinessStatus) {
+    return await apiFetch(`/rooms/${encodeURIComponent(roomNumber)}/cleanliness`, {
+      method: 'PUT',
+      body: JSON.stringify({ cleanlinessStatus })
+    }, 2, 'Failed to update room cleanliness.');
+  },
+
+  // Night Audit Execution
+  async runNightAudit() {
+    return await apiFetch('/system/night-audit', {
+      method: 'POST'
+    }, 2, 'Failed to execute night audit.');
   }
 };
 

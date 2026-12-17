@@ -1,0 +1,280 @@
+/* Housekeeping Cleanliness Operations Board Styles */
+
+.housekeeping-container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 10px 0;
+  gap: 20px;
+}
+
+.housekeeping-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-color, #1e293b);
+}
+
+.housekeeping-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0;
+}
+
+.housekeeping-title-icon {
+  color: #06b6d4;
+}
+
+.housekeeping-subtitle {
+  font-size: 0.85rem;
+  color: #94a3b8;
+  margin: 4px 0 0 0;
+}
+
+.housekeeping-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.housekeeping-refresh-btn:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
+/* KPI Stat Cards */
+.housekeeping-stats-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.hk-stat-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+}
+
+.hk-stat-card.turnover { border-left: 4px solid #8b5cf6; }
+.hk-stat-card.dirty { border-left: 4px solid #f43f5e; }
+.hk-stat-card.inspection { border-left: 4px solid #f59e0b; }
+.hk-stat-card.clean { border-left: 4px solid #10b981; }
+
+.hk-stat-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.hk-stat-val {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+/* Kanban Board Columns */
+.housekeeping-board {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  min-height: 540px;
+}
+
+@media (max-width: 1100px) {
+  .housekeeping-board {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .housekeeping-board {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hk-column {
+  display: flex;
+  flex-direction: column;
+  background: #0b1120;
+  border-radius: 12px;
+  border: 1px solid #1e293b;
+  padding: 14px 12px;
+}
+
+.hk-column.turnover .hk-col-icon { color: #a78bfa; }
+.hk-column.dirty .hk-col-icon { color: #fb7185; }
+.hk-column.inspection .hk-col-icon { color: #f59e0b; }
+.hk-column.clean .hk-col-icon { color: #34d399; }
+
+.hk-column-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.hk-column-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hk-column-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.hk-column-count {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #1e293b;
+  color: #cbd5e1;
+}
+
+.hk-column-subtitle {
+  font-size: 11px;
+  color: #64748b;
+  margin: 0 0 12px 0;
+}
+
+.hk-room-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.hk-empty-state {
+  padding: 28px 12px;
+  text-align: center;
+  color: #64748b;
+  font-size: 12px;
+  border: 1px dashed #1e293b;
+  border-radius: 8px;
+}
+
+/* Individual Room Card */
+.hk-room-card {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background: #131c2e;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  gap: 8px;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.hk-room-card:hover {
+  transform: translateY(-1px);
+  border-color: #334155;
+}
+
+.hk-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hk-card-room-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.hk-card-type {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hk-card-occupant {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  background: #0f172a;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.hk-card-vacant {
+  font-size: 11px;
+  color: #10b981;
+  font-weight: 600;
+}
+
+.hk-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid #1e293b;
+}
+
+.hk-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+  border: none;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.hk-action-btn.turnover {
+  background: rgba(139, 92, 246, 0.2);
+  color: #c4b5fd;
+}
+.hk-action-btn.turnover:hover { background: rgba(139, 92, 246, 0.35); }
+
+.hk-action-btn.inspection {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+.hk-action-btn.inspection:hover { background: rgba(245, 158, 11, 0.35); }
+
+.hk-action-btn.clean {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+.hk-action-btn.clean:hover { background: rgba(16, 185, 129, 0.35); }
+
+.hk-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+

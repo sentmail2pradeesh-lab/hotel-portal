@@ -6,6 +6,7 @@ import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
+import { showWarning } from '../utils/toast';
 import {
   ArrowLeft, Upload, X, FileText, User, Phone,
   Mail, Calendar, CreditCard, Hash, ShieldCheck,
@@ -102,16 +103,6 @@ export const CreateBookingPage = () => {
     return (roomsList || []).filter(r => !staffRoomNumbers.has(r));
   }, [roomsList, staffRoomNumbers]);
 
-  const occupiedRooms = useMemo(() => {
-    return bookings
-      .filter((b) => b.status !== 'Completed' && b.status !== 'Archived' && b.status !== 'Cancelled' && b.room)
-      .map((b) => b.room);
-  }, [bookings]);
-
-  const availableRooms = useMemo(() => {
-    return guestSellableRooms.filter(r => !occupiedRooms.includes(r));
-  }, [guestSellableRooms, occupiedRooms]);
-
   // Default dates: check-in today, check-out tomorrow
   const todayIso = localDateStr();
   const tomorrowObj = new Date();
@@ -132,6 +123,26 @@ export const CreateBookingPage = () => {
   const [checkIn, setCheckIn] = useState(initialData?.checkIn || todayIso);
   const [checkOut, setCheckOut] = useState(initialData?.checkOut || tomorrowIso);
   const nights = calculateNights(checkIn, checkOut);
+
+  // Exclude rooms with active overlapping stays for the selected [checkIn, checkOut) window
+  const occupiedRooms = useMemo(() => {
+    return bookings
+      .filter((b) => {
+        if (!b.room || (initialData?.id && b.id === initialData.id)) return false;
+        if (['Completed', 'Checked-Out', 'Archived', 'Cancelled', 'Draft'].includes(b.status)) return false;
+        const bIn = b.checkIn ? String(b.checkIn).split('T')[0] : '';
+        const bOut = b.checkOut ? String(b.checkOut).split('T')[0] : '';
+        if (checkIn && checkOut && bIn && bOut) {
+          return bIn < checkOut && bOut > checkIn;
+        }
+        return true;
+      })
+      .map((b) => b.room);
+  }, [bookings, initialData?.id, checkIn, checkOut]);
+
+  const availableRooms = useMemo(() => {
+    return guestSellableRooms.filter(r => !occupiedRooms.includes(r));
+  }, [guestSellableRooms, occupiedRooms]);
 
   const [bookingType, setBookingType] = useState(initialData?.bookingType || 'Walk-in');
   const [room, setRoom] = useState(
@@ -232,19 +243,19 @@ export const CreateBookingPage = () => {
     const availableSlots = 5 - currentCount;
     
     if (availableSlots <= 0) {
-      alert('Maximum 5 documents can be attached to a single booking.');
+      showWarning('Attachment Limit', 'Maximum 5 documents can be attached to a single booking.');
       return;
     }
 
     if (fileList.length > availableSlots) {
-      alert(`Only ${availableSlots} more document(s) could be added (Max 5 limit).`);
+      showWarning('Attachment Limit', `Only ${availableSlots} more document(s) could be added (Max 5 limit).`);
     }
 
     const filesToProcess = fileList.slice(0, availableSlots);
     
     filesToProcess.forEach((file, i) => {
       if (file.size > 10 * 1024 * 1024) {
-        alert(`File "${file.name}" exceeds 10MB limit.`);
+        showWarning('File Size Limit', `File "${file.name}" exceeds 10MB limit.`);
         return;
       }
       const sizeStr = file.size > 1024 * 1024 
@@ -284,7 +295,7 @@ export const CreateBookingPage = () => {
 
   const handleAddDocumentSection = () => {
     if (documents.length >= 5) {
-      alert('Maximum 5 documents can be added to a single booking.');
+      showWarning('Attachment Limit', 'Maximum 5 documents can be added to a single booking.');
       return;
     }
     setDocuments(prev => [
@@ -338,6 +349,20 @@ export const CreateBookingPage = () => {
     }
     if (!phone.trim()) {
       setErrorMsg('Phone number is mandatory for reservation.');
+      return false;
+    }
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      setErrorMsg('Check-out date must be strictly after check-in date.');
+      return false;
+    }
+    const parsedTot = parseFloat(totalAmount) || 0;
+    const parsedPd = parseFloat(amountPaid) || 0;
+    if (parsedTot < 0 || parsedPd < 0) {
+      setErrorMsg('Tariff and paid amounts cannot be negative.');
+      return false;
+    }
+    if (paymentOption === 'Partially paid' && parsedTot > 0 && parsedPd > parsedTot) {
+      setErrorMsg('Partial amount paid cannot exceed the total tariff.');
       return false;
     }
 
@@ -471,7 +496,7 @@ export const CreateBookingPage = () => {
             }
             await api.updateBooking(res.id, { documents: storedDocs, idCard: '' }, targetFirmId);
           } catch (scanErr) {
-            alert(`The booking is saved, but its ID scan could not be stored in Dropbox: ${scanErr.message}. Upload it again from the Bookings page.`);
+            showWarning('Cloud Sync Warning', `The booking is saved, but its ID scan could not be stored in Dropbox: ${scanErr.message}. Upload it again from the Bookings page.`);
           }
         }
         if (isActiveTarget) refreshPropertyData();

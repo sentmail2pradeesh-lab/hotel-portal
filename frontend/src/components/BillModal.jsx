@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
-import { generateId, formatCurrency } from '../utils/formatters';
+import { generateId, formatCurrency, localDateStr } from '../utils/formatters';
+import { showWarning } from '../utils/toast';
 import { X, Plus, FileText } from 'lucide-react';
 
 export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) => {
@@ -8,6 +9,7 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
 
   const [billNo, setBillNo] = useState(initialData?.billNumber || initialData?.id || generateId('BILL'));
   const [selectedBookingId, setSelectedBookingId] = useState(initialData?.bookingId || '');
+  const [folioType, setFolioType] = useState(initialData?.folioType || 'Folio A (Master / Room Tariff)');
   const [guestName, setGuestName] = useState(initialData?.guestName || '');
   const [roomNo, setRoomNo] = useState(initialData?.roomNo || '');
   const [roomCharge, setRoomCharge] = useState(initialData?.roomCharge !== undefined ? initialData.roomCharge.toString() : '0');
@@ -63,11 +65,16 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (parsedRoomCharge < 0 || grandTotal < 0 || addOns.some((item) => (parseFloat(item.amount) || 0) < 0)) {
+      showWarning('Invalid Billing Amount', 'Room charges and add-on amounts cannot be negative.');
+      return;
+    }
 
     const finalBill = {
       id: billNo.trim() || generateId('BILL'),
       billNumber: initialData?.billNumber || billNo.trim() || `BILL-${currentUser?.propertyCode || 'ASZ'}-${Date.now().toString().slice(-4)}`,
       propertyName: initialData?.propertyName || currentUser?.firmName || 'Cardelia Hotel',
+      folioType: folioType,
       bookingId: selectedBookingId || null,
       guestName: guestName || 'Walk-in Guest',
       roomNo: roomNo || 'N/A',
@@ -80,7 +87,7 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
           amount: parseFloat(item.amount) || 0
         })),
       total: grandTotal,
-      date: initialData?.date || new Date().toISOString().split('T')[0]
+      date: initialData?.date || localDateStr()
     };
 
     if (initialData) {
@@ -107,6 +114,24 @@ export const BillModal = ({ isOpen, onClose, onCreated, initialData = null }) =>
         </div>
 
         <form onSubmit={handleSubmit}>
+          <div className="form-group" style={{ marginBottom: '14px' }}>
+            <label className="form-label">Billing Folio Classification (Split Billing)</label>
+            <select
+              className="form-select"
+              value={folioType}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFolioType(val);
+                if (val.includes('Folio B')) {
+                  setRoomCharge('0');
+                }
+              }}
+            >
+              <option value="Folio A (Master / Room Tariff)">Folio A: Master / Room Tariff & Lodging Taxes (Corporate / Primary)</option>
+              <option value="Folio B (Incidentals & Personal)">Folio B: Incidentals & Personal Folio (Dining, Laundry, Minibar, Airport Shuttle)</option>
+            </select>
+          </div>
+
           <div className="form-grid-2">
             <div className="form-group">
               <label className="form-label">Bill Statement No.</label>

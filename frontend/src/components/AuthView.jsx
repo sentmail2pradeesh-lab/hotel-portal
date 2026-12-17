@@ -107,24 +107,23 @@ export const AuthView = () => {
     }
     setError('');
     setLoading(true);
-    setLoadingMessage('Signing in...');
+    setLoadingMessage('Signing in to your workspace...');
 
-    // If server was asleep (Render/Railway cold start), give friendly live feedback after 2.5s
-    const coldStartTimer = setTimeout(() => {
-      setLoadingMessage('Connecting to secure cloud server... (waking up service, please hold on)');
+    const stageTimer = setTimeout(() => {
+      setLoadingMessage('Preparing front desk console...');
     }, 2500);
 
     try {
       const res = await managerLogin(loginIdentity.trim(), loginPassword);
-      clearTimeout(coldStartTimer);
+      clearTimeout(stageTimer);
       if (res && !res.success) {
         setError(res.message || 'Sign in failed. Check your username and password.');
       }
     } catch (err) {
-      clearTimeout(coldStartTimer);
+      clearTimeout(stageTimer);
       setError(err.message || 'Failed to connect to backend server. Make sure server is running.');
     } finally {
-      clearTimeout(coldStartTimer);
+      clearTimeout(stageTimer);
       setLoading(false);
       setLoadingMessage('');
     }
@@ -214,18 +213,9 @@ export const AuthView = () => {
     }
   };
 
-  // DEDICATED FULL-PAGE LOADING SCREEN WITH EFFECTS
+  // DEDICATED FULL-PAGE LOADING SCREEN
   if (loading) {
-    return (
-      <AuthLoadingScreen
-        message={loadingMessage}
-        identity={loginIdentity}
-        onCancel={() => {
-          setLoading(false);
-          setLoadingMessage('');
-        }}
-      />
-    );
+    return <AuthLoadingScreen message={loadingMessage} />;
   }
 
   // ONBOARDING SCREEN (Super Admin logged in but has no properties yet)

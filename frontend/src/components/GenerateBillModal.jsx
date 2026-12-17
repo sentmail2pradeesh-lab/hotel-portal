@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
-import { formatCurrency, calculateNights } from '../utils/formatters';
+import { formatCurrency, calculateNights, localDateStr } from '../utils/formatters';
+import { showWarning } from '../utils/toast';
 import { FileText, X, Receipt } from 'lucide-react';
 
 export const GenerateBillModal = ({ booking, onClose, onGenerate }) => {
@@ -29,6 +30,15 @@ export const GenerateBillModal = ({ booking, onClose, onGenerate }) => {
 
   const handleFormSubmit = (e) => {
     e.preventDefault();
+    const parsedTax = parseFloat(taxPercent) || 0;
+    if (roomSubtotal < 0 || extraBedSubtotal < 0 || foodSubtotal < 0 || laundrySubtotal < 0) {
+      showWarning('Invalid Billing Amount', 'Room and add-on charges cannot be negative.');
+      return;
+    }
+    if (parsedTax < 0 || parsedTax > 100) {
+      showWarning('Invalid Tax Percentage', 'Tax percentage must be between 0% and 100%.');
+      return;
+    }
 
     const addOns = [];
     if (extraBedSubtotal > 0) {
@@ -56,7 +66,7 @@ export const GenerateBillModal = ({ booking, onClose, onGenerate }) => {
       checkInTime,
       checkOutTime,
       nights,
-      date: new Date().toISOString(),
+      date: localDateStr(),
       roomCharge: roomSubtotal,
       addOns,
       subtotal,

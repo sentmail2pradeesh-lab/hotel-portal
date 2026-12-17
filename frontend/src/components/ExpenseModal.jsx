@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { localDateStr, generateId } from '../utils/formatters';
 import { X, Receipt } from 'lucide-react';
+import { showWarning } from '../utils/toast';
 
 export const ExpenseModal = ({ isOpen, onClose }) => {
   const { addExpense, isRegisterOpen } = useHotel();
@@ -16,11 +17,11 @@ export const ExpenseModal = ({ isOpen, onClose }) => {
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open the shift register to record outflow.');
+      showWarning('Shift Register Closed', 'Please open the shift register to record outflow.');
       return;
     }
     if (!description.trim() || !amount) {
-      alert('Please fill out expense description and amount.');
+      showWarning('Required Fields', 'Please fill out expense description and amount.');
       return;
     }
 

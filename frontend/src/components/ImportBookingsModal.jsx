@@ -16,6 +16,7 @@ import {
   RefreshCw,
   HelpCircle
 } from 'lucide-react';
+import { showError, showWarning } from '../utils/toast';
 
 export const ImportBookingsModal = ({ onClose }) => {
   const { bulkImportBookings, bookings, roomsList, isRegisterOpen } = useHotel();
@@ -298,7 +299,7 @@ export const ImportBookingsModal = ({ onClose }) => {
   // Execute Import
   const handleExecuteImport = async () => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open shift register to import bookings.');
+      showWarning('Shift Register Closed', 'Please open shift register to import bookings.');
       return;
     }
     const importPayload = mappedRecords
@@ -318,7 +319,7 @@ export const ImportBookingsModal = ({ onClose }) => {
       }));
 
     if (importPayload.length === 0) {
-      alert('No new valid bookings to import. All rows are already registered.');
+      showWarning('No New Bookings', 'No new valid bookings to import. All rows are already registered.');
       return;
     }
 
@@ -331,7 +332,7 @@ export const ImportBookingsModal = ({ onClose }) => {
         skippedCount: res.skippedDuplicatesCount || duplicateCount
       });
     } catch (err) {
-      alert(err.message || 'Error occurred while importing bookings.');
+      showError('Import Failed', err.message || 'Error occurred while importing bookings.');
     } finally {
       setIsLoading(false);
     }

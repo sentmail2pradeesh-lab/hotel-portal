@@ -19,6 +19,7 @@ import {
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
 import { ConfidentialBookingsTable } from './ConfidentialBookingsTable';
+import { showWarning } from '../utils/toast';
 
 // Settlement channel -> payment option stored on the booking (matches the breakdown categories)
 const SETTLE_PAYMENT_OPTION = {
@@ -56,7 +57,11 @@ export const Bookings = () => {
     sessionStorage.removeItem('bookingsStartTab');
     return start || 'in-house';
   }); // 'in-house' | 'upcoming' | 'drafts' | 'completed' | 'hidden' | 'all'
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(() => {
+    const initialSearch = sessionStorage.getItem('bookingsSearchTerm');
+    sessionStorage.removeItem('bookingsSearchTerm');
+    return initialSearch || '';
+  });
   const [selectedIDBooking, setSelectedIDBooking] = useState(null);
   const [earlyCheckoutBooking, setEarlyCheckoutBooking] = useState(null);
   const [selectedBillForInvoice, setSelectedBillForInvoice] = useState(null);
@@ -131,7 +136,7 @@ export const Bookings = () => {
 
   const handleCheckoutClick = (booking) => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open shift register to perform check-out.');
+      showWarning('Shift Register Closed', 'Please open shift register to perform check-out.');
       return;
     }
 
@@ -202,7 +207,7 @@ export const Bookings = () => {
 
   const handleGenerateBillForBooking = (b) => {
     if (b.isHidden) {
-      alert('Bills cannot be generated for hidden bookings.');
+      showWarning('Action Restricted', 'Bills cannot be generated for hidden bookings.');
       return;
     }
     setGeneratingBillBooking(b);
@@ -576,7 +581,7 @@ export const Bookings = () => {
               disabled={!isRegisterOpen}
               onClick={() => {
                 if (!isRegisterOpen) {
-                  alert('Shift Register is Closed. Please open shift register to import external bookings.');
+                  showWarning('Shift Register Closed', 'Please open shift register to import external bookings.');
                   return;
                 }
                 setIsImportModalOpen(true);

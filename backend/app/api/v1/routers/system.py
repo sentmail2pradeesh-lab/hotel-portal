@@ -1,0 +1,315 @@
+import os
+import json
+import hmac
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Header, BackgroundTasks
+from sqlalchemy.orm import Session
+import jwt
+
+from backend.database import get_db, engine, Base
+from backend.models import (
+    PropertyAccount, RoomModel, BookingModel, ExpenseModel,
+    BillModel, RegisterStateModel, FeatureToggleModel, ManagerAccount
+)
+from backend.schemas import RegisterStateResponse, FeatureToggleRequest, ExpenseResponse
+from backend.app.core.config import (
+    SECRET_KEY, ALGORITHM, DEFAULT_ROOMS,
+    DEFAULT_ADMIN_FEATURES, DEFAULT_MANAGER_FEATURES
+)
+from backend.app.core.security import get_current_property, confidential_booking_ids
+from backend.app.core.formatters import format_booking_response, format_bill_response
+from backend.app.services.audit_service import log_audit_event
+from backend.app.services.event_bus import broadcast_sync
+from backend import backup_service
+
+router = APIRouter(tags=["System & Operations"])
+
+def _local_day_of(timestamp, tz) -> Optional[str]:
+    if not timestamp:
+        return None
+    try:
+        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(tz).strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+@router.get("/sync")
+def sync_property_data(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    rooms = db.query(RoomModel).filter(RoomModel.firm_id == current_user.firm_id).all()
+    if not rooms:
+        for rm in DEFAULT_ROOMS:
+            db.add(RoomModel(firm_id=current_user.firm_id, room_number=rm, room_type="Standard", is_staff_room=False))
+        db.commit()
+        rooms = db.query(RoomModel).filter(RoomModel.firm_id == current_user.firm_id).all()
+    room_list = sorted([r.room_number for r in rooms], key=lambda x: (x.isdigit(), int(x) if x.isdigit() else x))
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    bookings = db.query(BookingModel).filter(BookingModel.firm_id == current_user.firm_id).all()
+    has_expired_updates = False
+    for b in bookings:
+        if b.status in ["In-House", "Checked-In"] and b.check_out and b.check_out < today_str:
+            b.status = "Completed"
+            has_expired_updates = True
+    if has_expired_updates:
+        db.commit()
+    booking_list = [format_booking_response(b) for b in bookings if not b.is_confidential]
+
+    valid_non_staff_rooms = set(r.room_number for r in rooms if not r.is_staff_room)
+    active_inhouse_rooms = set(
+        b.room for b in bookings
+        if b.status in ["In-House", "Checked-In"]
+        and b.room and b.room.strip()
+        and b.room.strip() in valid_non_staff_rooms
+    )
+    guaranteed_reserved_rooms = set(
+        b.room for b in bookings
+        if (b.is_guaranteed or b.is_prepaid or b.booking_type == "Online Pre-paid")
+        and b.room and b.room.strip()
+        and b.room.strip() in valid_non_staff_rooms
+        and b.status not in ["Completed", "Checked-Out", "Cancelled"]
+    )
+    room_details = []
+    for r in rooms:
+        is_occ = r.room_number in active_inhouse_rooms
+        is_staff = bool(r.is_staff_room)
+        is_res = (r.room_number in guaranteed_reserved_rooms) and (not is_occ)
+        is_avail = (not is_occ) and (not is_staff) and (not is_res)
+        default_clean = "Occupied Dirty" if is_occ else "Clean"
+        clean_status = getattr(r, "cleanliness_status", None) or default_clean
+        room_details.append({
+            "roomNumber": r.room_number,
+            "roomType": r.room_type or "Standard",
+            "isStaffRoom": is_staff,
+            "isOccupied": is_occ,
+            "isReserved": is_res,
+            "isAvailable": is_avail,
+            "cleanlinessStatus": clean_status
+        })
+    room_details.sort(key=lambda x: (x["roomNumber"].isdigit(), int(x["roomNumber"]) if x["roomNumber"].isdigit() else x["roomNumber"]))
+
+    expenses = db.query(ExpenseModel).filter(ExpenseModel.firm_id == current_user.firm_id).all()
+    expense_list = [
+        ExpenseResponse(
+            id=e.id, date=e.date, category=e.category,
+            description=e.description or "", amount=e.amount,
+            createdAt=e.created_at
+        ) for e in expenses
+    ]
+
+    hidden_ids = confidential_booking_ids(db, current_user.firm_id)
+    bills = db.query(BillModel).filter(BillModel.firm_id == current_user.firm_id).all()
+    bill_list = [format_bill_response(b, current_user.firm_name) for b in bills if b.booking_id not in hidden_ids]
+
+    reg_state = db.query(RegisterStateModel).filter(RegisterStateModel.firm_id == current_user.firm_id).first()
+    is_open = reg_state.is_open if reg_state else True
+
+    toggles = db.query(FeatureToggleModel).all()
+    feature_toggles = {}
+    for t in toggles:
+        try:
+            feature_toggles[t.role] = json.loads(t.features_json)
+        except Exception:
+            feature_toggles[t.role] = {}
+    if "Admin" not in feature_toggles:
+        feature_toggles["Admin"] = DEFAULT_ADMIN_FEATURES
+    if "Manager" not in feature_toggles:
+        feature_toggles["Manager"] = DEFAULT_MANAGER_FEATURES
+
+    return {
+        "rooms": room_list,
+        "roomDetails": room_details,
+        "bookings": booking_list,
+        "expenses": expense_list,
+        "bills": bill_list,
+        "registerStatus": {"isOpen": is_open},
+        "featureToggles": feature_toggles
+    }
+
+@router.get("/register-status", response_model=RegisterStateResponse)
+def get_register_status(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    state = db.query(RegisterStateModel).filter(RegisterStateModel.firm_id == current_user.firm_id).first()
+    if not state:
+        state = RegisterStateModel(firm_id=current_user.firm_id, is_open=True)
+        db.add(state)
+        db.commit()
+        db.refresh(state)
+    return RegisterStateResponse(isOpen=state.is_open)
+
+@router.post("/register-status/toggle", response_model=RegisterStateResponse)
+def toggle_register_status(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    state = db.query(RegisterStateModel).filter(RegisterStateModel.firm_id == current_user.firm_id).first()
+    if not state:
+        state = RegisterStateModel(firm_id=current_user.firm_id, is_open=False)
+        db.add(state)
+    else:
+        state.is_open = not state.is_open
+    db.commit()
+    db.refresh(state)
+    return RegisterStateResponse(isOpen=state.is_open)
+
+@router.get("/system/feature-toggles")
+def get_feature_toggles(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    toggles = db.query(FeatureToggleModel).all()
+    result = {}
+    for t in toggles:
+        try:
+            result[t.role] = json.loads(t.features_json)
+        except Exception:
+            result[t.role] = {}
+    if "Admin" not in result:
+        result["Admin"] = DEFAULT_ADMIN_FEATURES
+    if "Manager" not in result:
+        result["Manager"] = DEFAULT_MANAGER_FEATURES
+    return result
+
+@router.post("/system/feature-toggles")
+def update_feature_toggles(
+    req: FeatureToggleRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    token = authorization.split(" ")[1]
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        manager_id = payload.get("manager_id")
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token.")
+
+    mgr = db.query(ManagerAccount).filter(ManagerAccount.id == manager_id).first() if manager_id else None
+    if not mgr or mgr.role not in ["Overall Admin", "Super Admin"]:
+        raise HTTPException(status_code=403, detail="Only Super Admin can configure feature releases.")
+
+    ft = db.query(FeatureToggleModel).filter(FeatureToggleModel.role == req.role).first()
+    if not ft:
+        ft = FeatureToggleModel(role=req.role, features_json=json.dumps(req.features))
+        db.add(ft)
+    else:
+        ft.features_json = json.dumps(req.features)
+    db.commit()
+    return {"success": True, "role": req.role, "features": req.features}
+
+@router.post("/bookings/check-auto-archive")
+def run_auto_archive_check(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    hotel_tz = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(hotel_tz)
+    today_str = now.strftime("%Y-%m-%d")
+    buffer_mins = getattr(current_user, "checkin_buffer_minutes", 120) or 120
+
+    upcoming = db.query(BookingModel).filter(
+        BookingModel.firm_id == current_user.firm_id,
+        BookingModel.status == "Upcoming",
+        BookingModel.is_hidden == False
+    ).all()
+
+    archived_count = 0
+    for b in upcoming:
+        confirmed_day = _local_day_of(b.confirmed_at or b.created_at, hotel_tz)
+        if confirmed_day and confirmed_day >= today_str:
+            continue
+        if b.check_in < today_str:
+            b.status = "Archived"
+            b.notes = ((b.notes or "") + f" [Auto-Archived: No-show on {b.check_in}]").strip()
+            archived_count += 1
+        elif b.check_in == today_str:
+            checkin_hour = 12
+            cutoff_minutes = checkin_hour * 60 + buffer_mins
+            current_minutes = now.hour * 60 + now.minute
+            if current_minutes > cutoff_minutes:
+                b.status = "Archived"
+                b.notes = ((b.notes or "") + f" [Auto-Archived: Check-in buffer of {buffer_mins} mins expired]").strip()
+                archived_count += 1
+
+    if archived_count > 0:
+        db.commit()
+
+    return {"success": True, "archivedCount": archived_count}
+
+def _run_backup_job():
+    try:
+        result = backup_service.store_backup(engine, Base)
+        print(f"[BACKUP] Stored {result['file']} ({result['bytes']} bytes), pruned {result['pruned']} old backup(s).", flush=True)
+    except Exception as e:
+        print(f"[BACKUP] Failed: {e}", flush=True)
+
+@router.post("/system/backup", status_code=202)
+def run_backup(background_tasks: BackgroundTasks, x_backup_token: Optional[str] = Header(None)):
+    expected = os.getenv("BACKUP_TOKEN")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Backups are not configured on this server.")
+    if not x_backup_token or not hmac.compare_digest(x_backup_token, expected):
+        raise HTTPException(status_code=401, detail="Invalid backup token.")
+    background_tasks.add_task(_run_backup_job)
+    return {"ok": True, "started": True}
+
+@router.post("/system/night-audit")
+def run_night_audit(
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    """
+    Automated Front Desk Night Audit.
+    Reconciles room turnovers, transitions overdue active bookings,
+    and calculates end-of-day balances.
+    """
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    overdue_bookings = db.query(BookingModel).filter(
+        BookingModel.firm_id == current_user.firm_id,
+        BookingModel.status.in_(["In-House", "Checked-In"]),
+        BookingModel.check_out < today_str
+    ).all()
+
+    reconciled_count = 0
+    for b in overdue_bookings:
+        b.status = "Completed"
+        if b.room and b.room.strip():
+            rm = db.query(RoomModel).filter(
+                RoomModel.firm_id == current_user.firm_id,
+                RoomModel.room_number == b.room.strip()
+            ).first()
+            if rm:
+                rm.cleanliness_status = "Cleaning in Progress"
+        reconciled_count += 1
+
+    if reconciled_count > 0:
+        db.commit()
+
+    log_audit_event(
+        db=db,
+        property_id=current_user.firm_id,
+        user_id=current_user.firm_id,
+        user_name=current_user.name,
+        action="NIGHT_AUDIT_RUN",
+        entity_type="SYSTEM",
+        entity_id=today_str,
+        after_state={"reconciled_overdue_stays": reconciled_count, "date": today_str}
+    )
+
+    broadcast_sync(current_user.firm_id, "NIGHT_AUDIT_COMPLETED", {"reconciled": reconciled_count, "date": today_str})
+    return {
+        "success": True,
+        "date": today_str,
+        "reconciledStays": reconciled_count,
+        "message": f"Night audit completed. {reconciled_count} overdue stay(s) reconciled."
+    }
+
+

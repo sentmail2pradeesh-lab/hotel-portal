@@ -90,15 +90,24 @@ else:
         pool_size=10,
         max_overflow=20
     )
-    # Test connection on startup with safe fallback to prevent container crash loops
+    # Verify the remote connection at startup. Falling back to a local SQLite file
+    # silently serves stale data and loses writes, so it is only allowed when
+    # explicitly opted in with ALLOW_SQLITE_FALLBACK=1 (offline development).
     try:
         with engine.connect() as test_conn:
             pass
         masked_host = engine.url.host or "unknown"
         print(f"[DATABASE] Successfully connected to remote database on '{masked_host}'.", flush=True)
     except Exception as remote_err:
-        print(f"[DATABASE WARNING] Failed to connect to remote database ({engine.url.render_as_string(hide_password=True)}): {remote_err}", flush=True)
-        print("[DATABASE NOTICE] Hostinger MySQL host is unreachable or misconfigured. Falling back to local SQLite so your server remains online. Please verify your Hostinger MySQL Host and Remote MySQL IP access!", flush=True)
+        masked_url = engine.url.render_as_string(hide_password=True)
+        if os.getenv("ALLOW_SQLITE_FALLBACK", "").strip().lower() not in ("1", "true", "yes"):
+            raise RuntimeError(
+                f"Cannot connect to the configured database ({masked_url}): {remote_err}. "
+                "Refusing to start. Fix the database connection, or set ALLOW_SQLITE_FALLBACK=1 "
+                "to run against the local SQLite file for offline development only."
+            ) from remote_err
+        print(f"[DATABASE WARNING] Failed to connect to remote database ({masked_url}): {remote_err}", flush=True)
+        print("[DATABASE WARNING] ALLOW_SQLITE_FALLBACK is set: running against local SQLite. Data here is NOT the production database.", flush=True)
         SQLALCHEMY_DATABASE_URL = f"sqlite:///{default_db_file.replace(os.sep, '/')}"
         is_sqlite = True
         connect_args = {"check_same_thread": False}
@@ -113,6 +122,34 @@ if is_sqlite:
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA busy_timeout=10000")
         cursor.close()
+
+def _verify_schema_revision(db_engine):
+    """Refuse to start if the database schema is behind the code.
+
+    create_all() only creates missing tables, it never adds columns to existing
+    ones, so a database that missed a migration fails later with 500 errors.
+    Compare the database's alembic revision with the newest one in the code.
+    """
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from alembic.runtime.migration import MigrationContext
+
+    cfg = Config()
+    cfg.set_main_option("script_location", os.path.join(BASE_DIR, "alembic"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    with db_engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+    if current != head:
+        raise RuntimeError(
+            f"Database schema revision is '{current}' but the code expects '{head}'. "
+            "Run `alembic upgrade head` from the backend folder, then restart the server."
+        )
+    print(f"[DATABASE] Schema revision is up to date ({head}).", flush=True)
+
+# The schema check applies to the remote database only. The local SQLite file is
+# used for offline development (ALLOW_SQLITE_FALLBACK) and may not be migrated.
+if not is_sqlite and os.getenv("SKIP_SCHEMA_REVISION_CHECK", "").strip() != "1":
+    _verify_schema_revision(engine)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

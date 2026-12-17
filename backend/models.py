@@ -70,6 +70,7 @@ class RoomModel(Base):
     room_number = Column(String(64), nullable=False)
     room_type = Column(String(100), default="Standard")
     is_staff_room = Column(Boolean, default=False)
+    cleanliness_status = Column(String(64), default="Clean", nullable=True)
 
 class BookingModel(Base):
     __tablename__ = "bookings"
@@ -126,6 +127,7 @@ class BillModel(Base):
     booking_id = Column(String(128), nullable=True)
     bill_number = Column(String(128), nullable=True)
     property_name = Column(String(255), nullable=True)
+    folio_type = Column(String(100), default="Folio A (Master / Room Tariff)", nullable=True)
     guest_name = Column(String(255), nullable=False)
     room_no = Column(String(64), nullable=False)
     room_charge = Column(Float, default=0.0)

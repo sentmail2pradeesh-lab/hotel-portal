@@ -4,6 +4,7 @@ import { toPng } from 'html-to-image';
 import { Download, Printer, X, Building2, Edit3, FileText, CheckCircle2 } from 'lucide-react';
 import { useHotel } from '../context/HotelContext';
 import { listDocuments, storeDocument } from '../services/api';
+import { showError, showWarning } from '../utils/toast';
 
 // onSave is given only for a new, unsaved bill; saved bills are opened without it
 export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
@@ -26,7 +27,7 @@ export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
         const fileName = `${bill.id}_${(bill.guestName || 'bill').replace(/\s+/g, '_')}.png`;
         await storeDocument(blob, fileName, { docType: 'bill', refId: bill.id, folder: 'bills' });
       } catch (err) {
-        alert(`The bill is saved, but its copy could not be stored in Dropbox: ${err.message}`);
+        showWarning('Cloud Sync Notice', `The bill is saved, but its copy could not be stored in Dropbox: ${err.message}`);
       }
     };
     storeInvoiceImage();
@@ -51,7 +52,7 @@ export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
         link.click();
       } catch (err) {
         console.error('Failed to export invoice image:', err);
-        alert('Unable to generate invoice image. Please try standard print.');
+        showError('Export Failed', 'Unable to generate invoice image. Please try standard print.');
       }
     }
   };
@@ -106,7 +107,12 @@ export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
               <span className="tag-badge" style={{ fontSize: '13px', background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' }}>
                 {bill.billNumber || bill.id}
               </span>
-              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px' }}>
+              {bill.folioType && (
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#0284c7', marginTop: '4px' }}>
+                  {bill.folioType}
+                </div>
+              )}
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
                 Date: {formatDate(bill.date || new Date().toISOString())}
               </div>
             </div>
@@ -243,7 +249,7 @@ export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
               disabled={!isRegisterOpen}
               onClick={() => {
                 if (!isRegisterOpen) {
-                  alert('Shift Register is Closed. Please open the shift register to edit bills.');
+                  showWarning('Shift Register Closed', 'Please open the shift register to edit bills.');
                   return;
                 }
                 onEditBill(bill);

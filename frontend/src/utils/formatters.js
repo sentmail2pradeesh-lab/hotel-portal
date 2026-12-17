@@ -1,5 +1,6 @@
 // Currency and date formatting utilities
 import { storeDocument } from '../services/api';
+import { showWarning } from './toast';
 
 export const ALL_PROPERTY_ROOMS = [
   '101', '102', '103', '104', '105',
@@ -79,7 +80,7 @@ export const exportToCSV = (filename, headers, rows, storeAs = null) => {
 
   if (storeAs) {
     storeDocument(blob, filename, storeAs).catch((err) => {
-      alert(`The report was downloaded, but saving it to Dropbox failed: ${err.message}`);
+      showWarning('Cloud Archive Notice', `The report was downloaded, but saving it to Dropbox failed: ${err.message}`);
     });
   }
 };
@@ -140,10 +141,12 @@ export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, buffer
 export const calculateNights = (checkInStr, checkOutStr) => {
   if (!checkInStr || !checkOutStr) return 1;
   try {
-    const d1 = new Date(checkInStr);
-    const d2 = new Date(checkOutStr);
-    const diffTime = d2.getTime() - d1.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 3600 * 24));
+    const [y1, m1, d1] = String(checkInStr).split('T')[0].split('-').map(Number);
+    const [y2, m2, d2] = String(checkOutStr).split('T')[0].split('-').map(Number);
+    if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 1;
+    const utc1 = Date.UTC(y1, m1 - 1, d1);
+    const utc2 = Date.UTC(y2, m2 - 1, d2);
+    const diffDays = Math.round((utc2 - utc1) / (1000 * 3600 * 24));
     return diffDays > 0 ? diffDays : 1;
   } catch {
     return 1;

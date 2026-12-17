@@ -1,60 +1,42 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useHotel } from '../context/HotelContext';
+import { useUIStore } from '../stores/useUIStore';
+import { localDateStr } from '../utils/formatters';
 import { 
   Search, 
   Calendar, 
   Sun, 
   Bell, 
   ChevronDown, 
-  User, 
   LogOut, 
   Settings, 
   BedDouble, 
-  Users, 
   CheckCircle2, 
   Clock,
-  X,
   AlertCircle,
-  AlertTriangle,
-  Info,
-  ArrowLeft
+  AlertTriangle
 } from 'lucide-react';
 
 export const TopHeader = () => {
   const { 
     currentUser, 
     bookings, 
-    roomsList, 
     setActiveTab, 
-    activeTab,
     logout,
-    openNewBookingModal,
-    isServerConnected,
-    goBack
+    isServerConnected
   } = useHotel();
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
-  const [unreadNotifications, setUnreadNotifications] = useState(1);
   const [hasDismissedNotifications, setHasDismissedNotifications] = useState(false);
 
-  const searchInputRef = useRef(null);
-  const searchDropdownRef = useRef(null);
   const notificationRef = useRef(null);
   const profileRef = useRef(null);
 
-  // Global Ctrl+K shortcut listener
+  // Close popovers on Escape
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        setIsSearchOpen(true);
-      }
       if (e.key === 'Escape') {
-        setIsSearchOpen(false);
         setShowNotifications(false);
         setShowProfileMenu(false);
       }
@@ -66,9 +48,6 @@ export const TopHeader = () => {
   // Click outside handlers
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (searchDropdownRef.current && !searchDropdownRef.current.contains(e.target) && !searchInputRef.current?.contains(e.target)) {
-        setIsSearchOpen(false);
-      }
       if (notificationRef.current && !notificationRef.current.contains(e.target)) {
         setShowNotifications(false);
       }
@@ -160,7 +139,7 @@ export const TopHeader = () => {
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const formattedToday = `${now.getDate()} ${monthNames[now.getMonth()]} ${now.getFullYear()}, ${dayNames[now.getDay()]}`;
-  const todayDateStr = now.toISOString().split('T')[0];
+  const todayDateStr = localDateStr(now);
 
   // Live Overdue & Operational Notifications
   const overdueBookings = (bookings || []).filter(b => {
@@ -234,119 +213,33 @@ export const TopHeader = () => {
 
   const totalUnreadNotifs = overdueBookings.length + unpaidBookings.length + (dueTodayBookings.length > 0 ? 1 : 0);
 
-  // Filtered search results
-  const searchResults = React.useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase().trim();
-    
-    // Search in bookings
-    const matchedBookings = (bookings || [])
-      .filter(b => 
-        (b.guestName && b.guestName.toLowerCase().includes(q)) ||
-        (b.manualId && b.manualId.toLowerCase().includes(q)) ||
-        (b.room && b.room.toLowerCase().includes(q)) ||
-        (b.id && b.id.toLowerCase().includes(q))
-      )
-      .slice(0, 5)
-      .map(b => ({
-        type: 'booking',
-        title: b.guestName,
-        subtitle: `Room ${b.room || 'Unassigned'} • ${b.status || 'Active'} • ID: ${b.manualId || b.id?.substring(0, 8)}`,
-        data: b
-      }));
-
-    // Search in rooms
-    const matchedRooms = (roomsList || [])
-      .filter(r => r.toLowerCase().includes(q))
-      .slice(0, 3)
-      .map(r => ({
-        type: 'room',
-        title: `Room ${r}`,
-        subtitle: 'Room Inventory Unit',
-        data: r
-      }));
-
-    return [...matchedBookings, ...matchedRooms];
-  }, [searchQuery, bookings, roomsList]);
-
   // User display name
   const displayName = currentUser?.name || 'User';
   const userInitials = currentUser?.initials || displayName.substring(0, 2).toUpperCase();
 
+  const { openCommandPalette } = useUIStore();
+
   return (
     <header className="top-header-bar">
-      {/* Left: Global Search Input */}
-      <div className="top-search-container" ref={searchDropdownRef}>
+      {/* Left: Global Search Input / Command Palette Trigger */}
+      <div 
+        className="top-search-container" 
+        onClick={() => openCommandPalette()}
+        style={{ cursor: 'pointer' }}
+      >
         <div className="top-search-input-wrapper">
           <Search size={16} className="top-search-icon" />
           <input
-            ref={searchInputRef}
             type="text"
             className="top-search-input"
-            placeholder="Search guest, room, or booking..."
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setIsSearchOpen(true);
-            }}
-            onFocus={() => setIsSearchOpen(true)}
+            placeholder="Search guests, rooms, folios, or commands... (Ctrl + K)"
+            readOnly
+            style={{ cursor: 'pointer' }}
           />
-          {searchQuery ? (
-            <button 
-              className="top-search-clear-btn"
-              onClick={() => {
-                setSearchQuery('');
-                searchInputRef.current?.focus();
-              }}
-            >
-              <X size={14} />
-            </button>
-          ) : (
-            <div className="top-search-shortcut">
-              <span>Ctrl + K</span>
-            </div>
-          )}
-        </div>
-
-        {/* Global Search Results Dropdown */}
-        {isSearchOpen && searchQuery.trim() && (
-          <div className="top-search-results-dropdown">
-            <div className="top-search-header">
-              <span>Search Results ({searchResults.length})</span>
-            </div>
-            {searchResults.length === 0 ? (
-              <div className="top-search-empty">
-                No matching guest, booking, or room found for "{searchQuery}".
-              </div>
-            ) : (
-              <div className="top-search-list">
-                {searchResults.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="top-search-item"
-                    onClick={() => {
-                      setIsSearchOpen(false);
-                      setSearchQuery('');
-                      if (item.type === 'booking') {
-                        setActiveTab('bookings');
-                      } else {
-                        setActiveTab('overview');
-                      }
-                    }}
-                  >
-                    <div className={`top-search-item-icon ${item.type}`}>
-                      {item.type === 'booking' ? <Users size={14} /> : <BedDouble size={14} />}
-                    </div>
-                    <div className="top-search-item-info">
-                      <div className="top-search-item-title">{item.title}</div>
-                      <div className="top-search-item-sub">{item.subtitle}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+          <div className="top-search-shortcut">
+            <span>Ctrl + K</span>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Right: Cloud Sync, Date, Weather, Notifications, Profile */}

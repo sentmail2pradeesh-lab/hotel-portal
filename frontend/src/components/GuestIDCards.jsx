@@ -9,6 +9,7 @@ import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
+import { showWarning } from '../utils/toast';
 
 export const GuestIDCards = () => {
   const { bookings: allBookings, updateBooking, isRegisterOpen } = useHotel();
@@ -42,7 +43,7 @@ export const GuestIDCards = () => {
   // The new scan goes to Dropbox and replaces the booking's first document; any other documents are kept
   const handleFileUploadForBooking = async (bookingId, e) => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open the shift register to upload guest ID cards.');
+      showWarning('Shift Register Closed', 'Please open the shift register to upload guest ID cards.');
       return;
     }
     const file = e.target.files[0];
@@ -59,7 +60,7 @@ export const GuestIDCards = () => {
         idCardName: file.name
       });
     } catch (err) {
-      alert(`The ID scan could not be stored in Dropbox: ${err.message}`);
+      showWarning('Cloud Storage Notice', `The ID scan could not be stored in Dropbox: ${err.message}`);
     }
   };
 

@@ -506,3 +506,290 @@ def test_manager_invitation_lifecycle(client):
     })
     assert mgr_login.status_code == 200
     assert mgr_login.json()["manager"]["email"] == "newmanager@hotel.com"
+
+
+def test_audit_logging_and_v1_router(client):
+    login_res = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = login_res.json()["token"]
+    prop = login_res.json()["manager"]["properties"][0]
+    firm_id = prop["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    # Verify /api/v1 prefix functions identically
+    v1_status = client.get("/api/v1/auth/system-status")
+    assert v1_status.status_code == 200
+    assert v1_status.json()["isAdminRegistered"] is True
+
+    # Query audit logs
+    audit_res = client.get("/api/v1/audit-logs", headers=headers)
+    assert audit_res.status_code == 200
+    logs = audit_res.json()
+    assert isinstance(logs, list)
+
+
+def test_room_cleanliness_workflow(client):
+    login_res = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = login_res.json()["token"]
+    prop = login_res.json()["manager"]["properties"][0]
+    firm_id = prop["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    # Fetch room inventory
+    rooms_res = client.get("/api/rooms", headers=headers)
+    assert rooms_res.status_code == 200
+    rooms = rooms_res.json()
+    assert len(rooms) > 0
+    test_room = rooms[0]
+
+    # Update cleanliness status to 'Cleaning in Progress'
+    clean_res = client.put(f"/api/v1/rooms/{test_room}/cleanliness", json={
+        "cleanlinessStatus": "Cleaning in Progress"
+    }, headers=headers)
+    assert clean_res.status_code == 200
+    assert clean_res.json()["cleanlinessStatus"] == "Cleaning in Progress"
+
+    # Verify sync returns the updated cleanlinessStatus
+    sync_res = client.get("/api/v1/sync", headers=headers)
+    assert sync_res.status_code == 200
+    details = sync_res.json()["roomDetails"]
+    matched = next((r for r in details if r["roomNumber"] == test_room), None)
+    assert matched is not None
+    assert matched["cleanlinessStatus"] == "Cleaning in Progress"
+
+    # Transition to 'Clean'
+    clean_done = client.put(f"/api/v1/rooms/{test_room}/cleanliness", json={
+        "cleanlinessStatus": "Clean"
+    }, headers=headers)
+    assert clean_done.status_code == 200
+    assert clean_done.json()["cleanlinessStatus"] == "Clean"
+
+
+def test_night_audit_and_security_headers(client):
+    login_res = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = login_res.json()["token"]
+    prop = login_res.json()["manager"]["properties"][0]
+    firm_id = prop["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    # Verify security response headers
+    res = client.get("/api/health")
+    assert res.status_code == 200
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "SAMEORIGIN"
+    assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+    # Execute night audit
+    audit_res = client.post("/api/v1/system/night-audit", headers=headers)
+    assert audit_res.status_code == 200
+    data = audit_res.json()
+    assert data["success"] is True
+    assert "reconciledStays" in data
+    assert "date" in data
+
+
+def test_security_system_status_and_auth_hardening(client):
+    # 1. Public system status must NOT leak admin email
+    status_res = client.get("/api/auth/system-status")
+    assert status_res.status_code == 200
+    assert "adminEmail" not in status_res.json()
+
+    # 2. Public uninvited manager self-registration must be blocked once admin exists
+    reg_res = client.post("/api/auth/manager/register", json={
+        "name": "Rogue Manager",
+        "email": "rogue@evil.com",
+        "password": "Password123"
+    })
+    assert reg_res.status_code == 403
+
+    # 3. Feature toggles endpoint requires authentication
+    ft_res = client.get("/api/system/feature-toggles")
+    assert ft_res.status_code == 401
+
+    # 4. CORS must NOT reflect arbitrary third-party origins
+    cors_res = client.options("/api/health", headers={
+        "Origin": "https://evil.com",
+        "Access-Control-Request-Method": "GET"
+    })
+    assert cors_res.headers.get("access-control-allow-origin") != "https://evil.com"
+
+
+def test_security_cross_tenant_idor_and_privilege_escalation(client):
+    admin_login = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    admin_token = admin_login.json()["token"]
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    prop_a = admin_login.json()["manager"]["properties"][0]["firmId"]
+
+    # Create Property B
+    prop_b_res = client.post("/api/properties", json={
+        "firmName": "Mountain Lodge B",
+        "propertyCode": "MLB-02"
+    }, headers=admin_headers)
+    assert prop_b_res.status_code == 200
+    prop_b = prop_b_res.json()["firmId"]
+
+    # Create Property A Manager and Property B Admin
+    mgr_a_res = client.post("/api/managers/create", json={
+        "name": "Clerk A",
+        "email": "clerka@hotel.com",
+        "propertyId": prop_a,
+        "tempPassword": "TempPassword123",
+        "role": "Manager"
+    }, headers=admin_headers)
+    assert mgr_a_res.status_code == 200
+
+    admin_b_res = client.post("/api/managers/create", json={
+        "name": "Secondary Admin",
+        "email": "adminb@hotel.com",
+        "propertyId": "all",
+        "tempPassword": "AdminBPassword123",
+        "role": "Admin"
+    }, headers=admin_headers)
+    assert admin_b_res.status_code == 200
+
+    # Login as Clerk A (Manager of Property A)
+    clerk_login = client.post("/api/auth/manager/login", json={
+        "identity": "clerka@hotel.com",
+        "password": "TempPassword123"
+    })
+    assert clerk_login.status_code == 200
+    clerk_token = clerk_login.json()["token"]
+
+    # Clerk A must be blocked from subscribing to Property B's SSE event stream
+    sse_res = client.get(f"/api/v1/events/stream/{prop_b}?token={clerk_token}")
+    assert sse_res.status_code == 403
+
+    # Secondary Admin must NOT be able to overwrite another Admin's password
+    admin_b_login = client.post("/api/auth/manager/login", json={
+        "identity": "adminb@hotel.com",
+        "password": "AdminBPassword123"
+    })
+    admin_b_token = admin_b_login.json()["token"]
+    takeover_res = client.post("/api/managers/create", json={
+        "name": "Hijacked",
+        "email": "superadmin_test@hotel.com",
+        "propertyId": "all",
+        "tempPassword": "HijackedPassword123",
+        "role": "Manager"
+    }, headers={"Authorization": f"Bearer {admin_b_token}"})
+    assert takeover_res.status_code == 403
+
+    # Clerk A changes password -> old TempPassword123 MUST stop working
+    chg_res = client.post("/api/auth/change-password", json={
+        "currentPassword": "TempPassword123",
+        "newPassword": "NewPersonalPassword999"
+    }, headers={"Authorization": f"Bearer {clerk_token}"})
+    assert chg_res.status_code == 200
+
+    old_login = client.post("/api/auth/manager/login", json={
+        "identity": "clerka@hotel.com",
+        "password": "TempPassword123"
+    })
+    assert old_login.status_code == 400
+
+    new_login = client.post("/api/auth/manager/login", json={
+        "identity": "clerka@hotel.com",
+        "password": "NewPersonalPassword999"
+    })
+    assert new_login.status_code == 200
+
+
+def test_security_validation_xss_and_rate_limit(client):
+    from backend.app.core.rate_limit import auth_rate_limiter
+
+    login_res = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = login_res.json()["token"]
+    firm_id = login_res.json()["manager"]["properties"][0]["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    # 1. Negative monetary inputs must be rejected
+    neg_booking = client.post("/api/bookings", json={
+        "guestName": "Negative Tester",
+        "phone": "9000000000",
+        "checkIn": "2026-12-20",
+        "checkOut": "2026-12-22",
+        "amountPaid": -500.0,
+        "totalAmount": 1000.0,
+        "idCardType": "Passport"
+    }, headers=headers)
+    assert neg_booking.status_code == 400
+
+    neg_expense = client.post("/api/expenses", json={
+        "date": "2026-12-20",
+        "category": "Supplies",
+        "description": "Invalid",
+        "amount": -25.0
+    }, headers=headers)
+    assert neg_expense.status_code == 400
+
+    neg_bill = client.post("/api/bills", json={
+        "guestName": "Negative Bill",
+        "roomNo": "101",
+        "roomCharge": -100.0,
+        "total": -100.0,
+        "date": "2026-12-20"
+    }, headers=headers)
+    assert neg_bill.status_code == 400
+
+    # Valid Folio B split bill persists folioType properly
+    folio_b = client.post("/api/bills", json={
+        "guestName": "Split Folio Guest",
+        "roomNo": "101",
+        "folioType": "Folio B (Incidentals & Personal)",
+        "roomCharge": 0.0,
+        "addOns": [{"id": "a1", "name": "Laundry", "amount": 350.0}],
+        "total": 350.0,
+        "date": "2026-12-20"
+    }, headers=headers)
+    assert folio_b.status_code == 200
+    assert folio_b.json()["folioType"] == "Folio B (Incidentals & Personal)"
+
+    # 2. Blocking unsafe HTML / SVG file uploads (Stored XSS prevention)
+    xss_upload = client.post(
+        "/api/documents",
+        files={"file": ("payload.html", b"<script>alert(1)</script>", "text/html")},
+        data={"doc_type": "id_scan"},
+        headers=headers
+    )
+    assert xss_upload.status_code == 400
+
+    svg_upload = client.post(
+        "/api/documents",
+        files={"file": ("icon.svg", b"<svg onload=alert(1)></svg>", "image/svg+xml")},
+        data={"doc_type": "id_scan"},
+        headers=headers
+    )
+    assert svg_upload.status_code == 400
+
+    # 3. Rate limit on repeated failed login attempts
+    auth_rate_limiter.reset_all()
+    try:
+        for _ in range(10):
+            r = client.post("/api/auth/manager/login", json={
+                "identity": "superadmin_test@hotel.com",
+                "password": "WrongPassword!"
+            })
+            assert r.status_code == 400
+        blocked = client.post("/api/auth/manager/login", json={
+            "identity": "superadmin_test@hotel.com",
+            "password": "WrongPassword!"
+        })
+        assert blocked.status_code == 429
+    finally:
+        auth_rate_limiter.reset_all()
+
+

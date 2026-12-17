@@ -4,6 +4,7 @@ import { localDateStr, generateSystemBookingId, getAutoStayStatus, calculateNigh
 import { IDCardViewerModal } from './IDCardViewerModal';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
+import { showWarning } from '../utils/toast';
 import {
   Upload, X, CheckCircle2, FileText, Sparkles, User, Phone, 
   Mail, BedDouble, Calendar, CreditCard, Hash, FileCheck, ShieldCheck,
@@ -21,17 +22,6 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
   const guestSellableRooms = useMemo(() => {
     return (roomsList || []).filter(r => !staffRoomNumbers.has(r));
   }, [roomsList, staffRoomNumbers]);
-
-  // Find currently occupied or reserved rooms (excluding current booking being edited and completed stays)
-  const occupiedRooms = useMemo(() => {
-    return bookings
-      .filter((b) => (!initialData || b.id !== initialData.id) && b.status !== 'Completed' && b.room)
-      .map((b) => b.room);
-  }, [bookings, initialData]);
-
-  const availableRooms = useMemo(() => {
-    return guestSellableRooms.filter(r => !occupiedRooms.includes(r));
-  }, [guestSellableRooms, occupiedRooms]);
 
   // Default dates: check-in today, check-out tomorrow
   const todayIso = localDateStr();
@@ -58,6 +48,26 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
 
   // Dynamic calculated nights
   const nights = calculateNights(checkIn, checkOut);
+
+  // Find rooms occupied or reserved during [checkIn, checkOut) excluding completed/archived/cancelled & current booking
+  const occupiedRooms = useMemo(() => {
+    return bookings
+      .filter((b) => {
+        if (!b.room || (initialData && b.id === initialData.id)) return false;
+        if (['Completed', 'Checked-Out', 'Archived', 'Cancelled', 'Draft'].includes(b.status)) return false;
+        const bIn = b.checkIn ? String(b.checkIn).split('T')[0] : '';
+        const bOut = b.checkOut ? String(b.checkOut).split('T')[0] : '';
+        if (checkIn && checkOut && bIn && bOut) {
+          return bIn < checkOut && bOut > checkIn;
+        }
+        return true;
+      })
+      .map((b) => b.room);
+  }, [bookings, initialData, checkIn, checkOut]);
+
+  const availableRooms = useMemo(() => {
+    return guestSellableRooms.filter(r => !occupiedRooms.includes(r));
+  }, [guestSellableRooms, occupiedRooms]);
 
   // ID Card document upload states (Photo or PDF)
   const [idCardType, setIdCardType] = useState(initialData?.idCardType || 'Aadhaar Card');
@@ -136,7 +146,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
   const handleFileProcess = (file) => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
-      alert('File size exceeds 10MB limit. Please upload a smaller document image or PDF.');
+      showWarning('File Limit Exceeded', 'File size exceeds 10MB limit. Please upload a smaller document image or PDF.');
       return;
     }
     const sizeStr = file.size > 1024 * 1024 
@@ -194,20 +204,34 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!manualId.trim()) {
-      alert('Please enter mandatory Manual Booking / Reference ID.');
+      showWarning('Required Field', 'Please enter mandatory Manual Booking / Reference ID.');
       return;
     }
     if (!guestName.trim()) {
-      alert('Please enter guest full name.');
+      showWarning('Required Field', 'Please enter guest full name.');
       return;
     }
     if (!phone.trim()) {
-      alert('Phone number is mandatory for reservation.');
+      showWarning('Required Field', 'Phone number is mandatory for reservation.');
+      return;
+    }
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      showWarning('Invalid Stay Dates', 'Check-out date must be strictly after check-in date.');
+      return;
+    }
+    const rawTot = parseFloat(totalAmount) || 0;
+    const rawPd = parseFloat(amountPaid) || 0;
+    if (rawTot < 0 || rawPd < 0) {
+      showWarning('Invalid Amount', 'Tariff and paid amounts cannot be negative.');
+      return;
+    }
+    if (paymentOption === 'Partially Paid' && rawTot > 0 && rawPd > rawTot) {
+      showWarning('Invalid Amount', 'Partial amount paid cannot exceed the total tariff.');
       return;
     }
     // Requirement 3: Guest email is NOT mandatory, but doc type is mandatory
     if (!idCardType || !idCardType.trim()) {
-      alert('Document type is mandatory for stay registration.');
+      showWarning('Required Field', 'Document type is mandatory for stay registration.');
       return;
     }
     
@@ -215,7 +239,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
 
     // Guard against staff room allotment
     if (finalRoom && staffRoomNumbers.has(finalRoom)) {
-      alert(`Room ${finalRoom} is a designated staff room and cannot be allotted to guests.`);
+      showWarning('Invalid Room Suite', `Room ${finalRoom} is a designated staff room and cannot be allotted to guests.`);
       return;
     }
 
@@ -224,7 +248,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       if (availableRooms.length > 0) {
         finalRoom = availableRooms[0];
       } else {
-        alert('Cannot register walk-in: All rooms are currently occupied or reserved for these stay dates!');
+        showWarning('No Vacancy', 'Cannot register walk-in: All rooms are currently occupied or reserved for these stay dates!');
         return;
       }
     }
@@ -234,7 +258,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       if (availableRooms.length > 0) {
         finalRoom = availableRooms[0];
       } else {
-        alert('Cannot confirm guaranteed paid booking: All rooms are occupied or reserved for these stay dates!');
+        showWarning('No Vacancy', 'Cannot confirm guaranteed paid booking: All rooms are occupied or reserved for these stay dates!');
         return;
       }
     }
@@ -242,7 +266,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
     // Requirement 14: Txn ID / UTR is mandatory ONLY for UPI
     const isUpi = paymentOption === 'UPI (owner upi)' || paymentOption === 'Other UPI' || paidVia.toLowerCase().includes('upi');
     if (isUpi && !txnId.trim()) {
-      alert(`Please enter the Transaction ID / UTR Reference Number for UPI payment.`);
+      showWarning('Payment Reference Required', `Please enter the Transaction ID / UTR Reference Number for UPI payment.`);
       return;
     }
 

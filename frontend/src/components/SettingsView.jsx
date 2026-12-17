@@ -4,6 +4,7 @@ import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { api } from '../services/api';
 import { formatCurrency, formatDate, exportToCSV, confirmDouble } from '../utils/formatters';
+import { showError, showWarning } from '../utils/toast';
 import { 
   Building2, 
   Plus, 
@@ -235,7 +236,7 @@ Login Portal: ${loginUrl}
     const res = await impersonateUser(userId);
     setImpersonatingId(null);
     if (!res.success) {
-      alert(res.message || 'Failed to switch to user dashboard.');
+      showError('Impersonation Failed', res.message || 'Failed to switch to user dashboard.');
     }
   };
 
@@ -360,7 +361,7 @@ Login Portal: ${loginUrl}
   // Delete Room Handler
   const handleDeleteRoom = (roomNum) => {
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open shift register to remove rooms.');
+      showWarning('Shift Register Closed', 'Please open shift register to remove rooms.');
       return;
     }
     if (confirmDouble(
@@ -375,7 +376,7 @@ Login Portal: ${loginUrl}
   const handleProfileSave = (e) => {
     e.preventDefault();
     if (!isRegisterOpen) {
-      alert('Shift Register is Closed. Please open shift register to update profile.');
+      showWarning('Shift Register Closed', 'Please open shift register to update profile.');
       return;
     }
     updateUserProfile(firmName, currentUser?.assignedManagerName || currentUser?.name, workEmail, firmAddress, firmPhone);
