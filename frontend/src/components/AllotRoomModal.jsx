@@ -4,6 +4,7 @@ import { formatDate, calculateNights } from '../utils/formatters';
 import { BedDouble, Users, Calendar, ShieldCheck, X, CheckCircle2, LogIn, AlertCircle } from 'lucide-react';
 import { api } from '../services/api';
 import { showWarning, showSuccess } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 
 export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
   const { allotRoom, isRegisterOpen, roomsList } = useHotel();
@@ -74,7 +75,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" style={{ maxWidth: '520px' }} onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div style={{

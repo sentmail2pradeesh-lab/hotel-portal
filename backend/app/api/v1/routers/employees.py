@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.models import EmployeeModel
+from backend.models import EmployeeModel, PropertyAccount
 from backend.schemas import EmployeeCreate, EmployeeUpdate, EmployeeResponse
 from backend.app.core.security import require_property_staff_access
+from backend.app.services.event_bus import broadcast_sync
 
 router = APIRouter(tags=["Employees"])
 
@@ -57,6 +58,7 @@ def create_property_employee(
     db.add(new_emp)
     db.commit()
     db.refresh(new_emp)
+    broadcast_sync(firm_id, "EMPLOYEE_UPDATED", {"id": new_emp.id})
 
     return EmployeeResponse(
         id=new_emp.id,
@@ -80,6 +82,14 @@ def update_property_employee(
         raise HTTPException(status_code=404, detail="Employee not found.")
     require_property_staff_access(authorization, db, emp.firm_id)
 
+    old_firm_id = emp.firm_id
+    if req.firmId is not None and req.firmId.strip() and req.firmId.strip() != emp.firm_id:
+        new_firm_id = req.firmId.strip()
+        require_property_staff_access(authorization, db, new_firm_id)
+        target_prop = db.query(PropertyAccount).filter(PropertyAccount.firm_id == new_firm_id).first()
+        if not target_prop:
+            raise HTTPException(status_code=404, detail="Target property not found.")
+        emp.firm_id = new_firm_id
     if req.name is not None and req.name.strip():
         emp.name = req.name.strip()
     if req.role is not None and req.role.strip():
@@ -91,6 +101,9 @@ def update_property_employee(
 
     db.commit()
     db.refresh(emp)
+    broadcast_sync(old_firm_id, "EMPLOYEE_UPDATED", {"id": emp.id})
+    if emp.firm_id != old_firm_id:
+        broadcast_sync(emp.firm_id, "EMPLOYEE_UPDATED", {"id": emp.id})
 
     return EmployeeResponse(
         id=emp.id,
@@ -110,8 +123,10 @@ def delete_property_employee(
 ):
     emp = db.query(EmployeeModel).filter(EmployeeModel.id == employee_id).first()
     if emp:
-        require_property_staff_access(authorization, db, emp.firm_id)
+        firm_id = emp.firm_id
+        require_property_staff_access(authorization, db, firm_id)
         db.delete(emp)
         db.commit()
+        broadcast_sync(firm_id, "EMPLOYEE_UPDATED", {"id": employee_id, "deleted": True})
     return {"success": True}
 

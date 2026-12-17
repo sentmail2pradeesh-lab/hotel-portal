@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.models import PropertyAccount, ExpenseModel
 from backend.schemas import ExpenseCreate, ExpenseUpdate, ExpenseResponse
 from backend.app.core.security import get_current_property
+from backend.app.services.event_bus import broadcast_sync
 
 router = APIRouter(prefix="/expenses", tags=["Expenses"])
 
@@ -59,6 +60,7 @@ def create_expense(
     db.add(new_e)
     db.commit()
     db.refresh(new_e)
+    broadcast_sync(current_user.firm_id, "EXPENSE_UPDATED", {"id": new_e.id})
 
     return ExpenseResponse(
         id=new_e.id,
@@ -96,6 +98,7 @@ def update_expense(
 
     db.commit()
     db.refresh(e)
+    broadcast_sync(current_user.firm_id, "EXPENSE_UPDATED", {"id": e.id})
     return ExpenseResponse(
         id=e.id,
         date=e.date,
@@ -118,5 +121,6 @@ def delete_expense(
     if e:
         db.delete(e)
         db.commit()
+        broadcast_sync(current_user.firm_id, "EXPENSE_UPDATED", {"id": expense_id, "deleted": True})
     return {"success": True}
 

@@ -345,6 +345,13 @@ class ManagerCreateRequest(BaseModel):
     tempPassword: str
     role: Optional[str] = "Manager"  # "Admin" or "Manager"
 
+class ManagerUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = None  # "Admin" or "Manager"
+    propertyId: Optional[str] = None  # "all", "", "unassigned", or firm_id
+    tempPassword: Optional[str] = None
+
 class FeatureToggleRequest(BaseModel):
     role: str
     features: dict
@@ -362,6 +369,7 @@ class EmployeeCreate(BaseModel):
 class EmployeeUpdate(BaseModel):
     name: Optional[str] = None
     role: Optional[str] = None
+    firmId: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
 

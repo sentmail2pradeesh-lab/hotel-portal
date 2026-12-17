@@ -107,6 +107,7 @@ def add_room(
     )
     db.add(new_room)
     db.commit()
+    broadcast_sync(current_user.firm_id, "ROOM_UPDATED", {"room": clean_num})
     return {"success": True}
 
 @router.post("/bulk")
@@ -146,6 +147,8 @@ def add_rooms_bulk(
         created_rooms.append(clean_num)
 
     db.commit()
+    if created_rooms:
+        broadcast_sync(current_user.firm_id, "ROOM_UPDATED", {"count": len(created_rooms)})
     return {
         "success": True,
         "createdCount": len(created_rooms),
@@ -201,6 +204,7 @@ def update_room(
             ).update({"room": ""}, synchronize_session=False)
 
     db.commit()
+    broadcast_sync(current_user.firm_id, "ROOM_UPDATED", {"room": room.room_number})
     return {"success": True}
 
 @router.delete("/{room_number}")
@@ -238,6 +242,7 @@ def delete_room(
     ).update({"room": ""}, synchronize_session=False)
     db.delete(room)
     db.commit()
+    broadcast_sync(current_user.firm_id, "ROOM_UPDATED", {"room": room_number, "deleted": True})
     return {"success": True}
 
 class RoomCleanlinessUpdate(BaseModel):

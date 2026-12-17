@@ -553,6 +553,19 @@ export const api = {
     return await apiFetch('/managers', {}, 2, 'Failed to fetch user list.');
   },
 
+  async updateManager(managerId, data) {
+    return await apiFetch(`/managers/${encodeURIComponent(managerId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    }, 2, 'Failed to update staff account.');
+  },
+
+  async deleteManager(managerId) {
+    return await apiFetch(`/managers/${encodeURIComponent(managerId)}`, {
+      method: 'DELETE'
+    }, 2, 'Failed to delete staff account.');
+  },
+
   async changePassword(currentPassword, newPassword) {
     return await apiFetch('/auth/change-password', {
       method: 'POST',

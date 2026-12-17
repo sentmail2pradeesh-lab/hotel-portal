@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { formatCurrency, calculateNights, localDateStr } from '../utils/formatters';
 import { showWarning } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import { FileText, X, Receipt } from 'lucide-react';
 
 export const GenerateBillModal = ({ booking, onClose, onGenerate }) => {
@@ -79,7 +80,7 @@ export const GenerateBillModal = ({ booking, onClose, onGenerate }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
         <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

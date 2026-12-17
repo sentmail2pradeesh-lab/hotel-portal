@@ -12,9 +12,10 @@ import {
   User,
   RefreshCw,
   ShieldAlert,
-  Users,
-  Eye
+  Users
 } from 'lucide-react';
+import { backdropCloseProps } from '../utils/modalBackdrop';
+import { StaffAccountsSection } from './StaffAccountsSection';
 
 // account: true roles get a login (manager/admin accounts); false roles are staff records on the property
 const ROLE_OPTIONS = [
@@ -25,7 +26,7 @@ const ROLE_OPTIONS = [
 ];
 
 export const CreateManagerModal = ({ isOpen, onClose }) => {
-  const { propertiesList, activePropertyId, createManager, addEmployee, isSuperAdmin, impersonateUser } = useHotel();
+  const { propertiesList, activePropertyId, createManager, addEmployee, isSuperAdmin, isAdmin } = useHotel();
 
   const [activeTab, setActiveTab] = useState('create'); // 'create' | 'list'
   const [selectedPropertyId, setSelectedPropertyId] = useState('');
@@ -40,7 +41,6 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
   const [error, setError] = useState('');
   const [successData, setSuccessData] = useState(null);
   const [copied, setCopied] = useState(false);
-  const [impersonatingId, setImpersonatingId] = useState(null);
 
   // Managers List
   const [managersList, setManagersList] = useState([]);
@@ -202,21 +202,10 @@ Login Portal: ${loginUrl}
     setTimeout(() => setCopied(false), 3000);
   };
 
-  const handleViewDashboard = async (userId) => {
-    setImpersonatingId(userId);
-    const res = await impersonateUser(userId);
-    setImpersonatingId(null);
-    if (res.success) {
-      onClose();
-    } else {
-      setError(res.message || 'Failed to switch to user dashboard.');
-    }
-  };
-
   if (!isOpen) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '620px' }}>
         
         {/* Header */}
@@ -394,14 +383,14 @@ Login Portal: ${loginUrl}
               /* CREATION FORM */
               <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '10px' }}>
                 
-                {/* Role Selector (Super Admin only can choose Admin vs Manager) */}
-                {isSuperAdmin && (
+                {/* Role Selector (Super Admin chooses any role; Admin chooses Manager, Front Desk, House Keeping) */}
+                {(isSuperAdmin || isAdmin) && (
                   <div className="form-group">
                     <label className="form-label" style={{ fontWeight: 700 }}>
                       Account Role <span style={{ color: '#e11d48' }}>*</span>
                     </label>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                      {ROLE_OPTIONS.map((opt) => {
+                      {ROLE_OPTIONS.filter((opt) => isSuperAdmin || opt.value !== 'Admin').map((opt) => {
                         const selected = role === opt.value;
                         return (
                           <label
@@ -605,132 +594,16 @@ Login Portal: ${loginUrl}
             )}
           </div>
         ) : (
-          /* MANAGERS & ADMINS LIST TAB */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '380px', overflowY: 'auto' }}>
-            {loadingList ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                Loading accounts...
-              </div>
-            ) : managersList.length === 0 ? (
-              <div style={{ padding: '28px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                No property staff registered yet. Use the "New Account" tab to create one.
-              </div>
-            ) : (
-              managersList.map((m) => {
-                const isAdminUser = m.role === 'Admin';
-                return (
-                  <div
-                    key={m.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '12px 14px',
-                      borderRadius: 'var(--radius-md)',
-                      border: '1px solid #e2e8f0',
-                      background: '#f8fafc',
-                      gap: '10px',
-                      flexWrap: 'wrap'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '50%',
-                        background: isAdminUser ? '#4f46e5' : '#047857',
-                        color: '#ffffff',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: '13px',
-                        fontWeight: 700
-                      }}>
-                        {m.name.charAt(0).toUpperCase()}
-                      </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>{m.name}</span>
-                          <span style={{
-                            fontSize: '10px',
-                            fontWeight: 800,
-                            padding: '2px 6px',
-                            borderRadius: '4px',
-                            background: isAdminUser ? '#eef2ff' : '#ecfdf5',
-                            color: isAdminUser ? '#4f46e5' : '#047857',
-                            border: `1px solid ${isAdminUser ? '#c7d2fe' : '#a7f3d0'}`
-                          }}>
-                            {m.role ? m.role.toUpperCase() : 'MANAGER'}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{m.email}</div>
-                        <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
-                          <span>Property:</span>
-                          {m.propertyCode && (
-                            <span style={{
-                              fontFamily: 'monospace',
-                              fontWeight: 700,
-                              background: '#ccfbf1',
-                              color: '#0f766e',
-                              padding: '1px 5px',
-                              borderRadius: '3px',
-                              fontSize: '10px',
-                              border: '1px solid #99f6e4'
-                            }}>
-                              {m.propertyCode}
-                            </span>
-                          )}
-                          <strong style={{ color: 'var(--text-main)' }}>{m.propertyName || 'All Properties'}</strong>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: 'auto' }}>
-                      {/* Super Admin Credential & Impersonate Controls */}
-                      {m.tempPassword && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', background: '#fef3c7', padding: '3px 8px', borderRadius: '4px', border: '1px solid #fde68a' }}>
-                          <span style={{ fontSize: '10px', color: '#92400e', fontWeight: 600 }}>Pwd:</span>
-                          <span className="mono" style={{ fontSize: '11px', fontWeight: 700, color: '#b45309' }}>
-                            {m.tempPassword}
-                          </span>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            style={{ padding: '2px', color: '#b45309' }}
-                            title="Copy Password"
-                            onClick={() => handleCopyCredentials(m)}
-                          >
-                            <Copy size={12} />
-                          </button>
-                        </div>
-                      )}
-
-                      {isSuperAdmin && (
-                        <button
-                          type="button"
-                          className="btn-sub"
-                          disabled={impersonatingId === m.id}
-                          style={{
-                            padding: '5px 10px',
-                            fontSize: '11px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            background: '#0284c7',
-                            color: '#ffffff',
-                            borderColor: '#0284c7'
-                          }}
-                          onClick={() => handleViewDashboard(m.id)}
-                          title={`Log in and view dashboard as ${m.name}`}
-                        >
-                          <Eye size={12} /> {impersonatingId === m.id ? 'Switching...' : 'View Dashboard'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
+          /* EXISTING ACCOUNTS & PROPERTY STAFF TAB */
+          <div style={{ maxHeight: '440px', overflowY: 'auto', paddingRight: '2px' }}>
+            <StaffAccountsSection
+              managersList={managersList}
+              loadingManagers={loadingList}
+              onRefreshManagers={fetchManagers}
+              onImpersonated={onClose}
+              defaultScope="all"
+              compact
+            />
           </div>
         )}
 

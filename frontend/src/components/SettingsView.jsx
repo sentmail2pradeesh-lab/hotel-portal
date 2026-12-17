@@ -33,8 +33,6 @@ import {
   Eye,
   EyeOff,
   Sliders,
-  Check,
-  Copy,
   Shield,
   Users
 } from 'lucide-react';
@@ -43,6 +41,8 @@ import { EditPropertyModal } from './EditPropertyModal';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
 import { CreateManagerModal } from './CreateManagerModal';
+import { StaffAccountsSection } from './StaffAccountsSection';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 
 export const SettingsView = () => {
   const { 
@@ -66,7 +66,6 @@ export const SettingsView = () => {
     updateRoleFeatureToggles,
     isSuperAdmin,
     isAdmin,
-    impersonateUser,
     canAccess,
     bookings,
     expenses,
@@ -168,12 +167,9 @@ export const SettingsView = () => {
   // Feature Toggles State (Super Admin)
   const [togglesSuccess, setTogglesSuccess] = useState('');
 
-  // Staff Credentials Vault State (Super Admin)
+  // Staff Credentials Vault / Management State (Super Admin & Admin)
   const [staffList, setStaffList] = useState([]);
   const [staffLoading, setStaffLoading] = useState(false);
-  const [vaultScope, setVaultScope] = useState('property'); // 'property' | 'all'
-  const [vaultCopiedId, setVaultCopiedId] = useState(null);
-  const [impersonatingId, setImpersonatingId] = useState(null);
 
   const fetchStaffVault = async () => {
     setStaffLoading(true);
@@ -196,35 +192,6 @@ export const SettingsView = () => {
     if (res.success) {
       setTogglesSuccess(`Feature permissions updated for ${roleName} role!`);
       setTimeout(() => setTogglesSuccess(''), 3500);
-    }
-  };
-
-  const handleCopyStaffCredentials = (m) => {
-    const loginUrl = window.location.origin;
-    const propCode = m.propertyCode || propertiesList.find(p => p.firmId === m.propertyId)?.propertyCode || '';
-    const text = 
-`🏨 *STAFF CREDENTIALS & ACCESS VAULT*
-Role: ${m.role || 'Manager'}
-Full Name: ${m.name}
-Login ID / Email: ${m.email}
-Initial / Temp Password: ${m.tempPassword}
-Property Code: ${propCode || 'N/A'}
-Primary Property: ${propCode ? `[${propCode}] ` : ''}${m.propertyName || 'Hotel'}
-
-Login Portal: ${loginUrl}
-(Dual-password policy: Both initial password and any new password chosen by the user remain active for sign-in)`;
-
-    navigator.clipboard.writeText(text);
-    setVaultCopiedId(m.id);
-    setTimeout(() => setVaultCopiedId(null), 3000);
-  };
-
-  const handleImpersonate = async (userId) => {
-    setImpersonatingId(userId);
-    const res = await impersonateUser(userId);
-    setImpersonatingId(null);
-    if (!res.success) {
-      showError('Impersonation Failed', res.message || 'Failed to switch to user dashboard.');
     }
   };
 
@@ -572,7 +539,7 @@ Login Portal: ${loginUrl}
             <Sliders size={16} /> Feature Access Matrix
           </button>
         )}
-        {isSuperAdmin && (
+        {(isSuperAdmin || isAdmin) && (
           <button 
             className={`settings-pro-tab-btn ${section === 'vault' ? 'active' : ''}`}
             onClick={() => {
@@ -580,7 +547,7 @@ Login Portal: ${loginUrl}
               fetchStaffVault();
             }}
           >
-            <ShieldCheck size={16} /> Staff Credentials Vault
+            <ShieldCheck size={16} /> {isSuperAdmin ? 'Staff Credentials Vault' : 'Staff & Role Management'}
           </button>
         )}
       </div>
@@ -2010,17 +1977,19 @@ Login Portal: ${loginUrl}
         </div>
       )}
 
-      {/* SECTION 5: STAFF CREDENTIALS & VAULT (SUPER ADMIN ONLY) */}
-      {section === 'vault' && isSuperAdmin && (
+      {/* SECTION 5: STAFF CREDENTIALS & MANAGEMENT (SUPER ADMIN & ADMIN) */}
+      {section === 'vault' && (isSuperAdmin || isAdmin) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
           <div className="card-container" style={{ padding: '24px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-main)', fontFamily: 'var(--font-sans)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <ShieldCheck size={20} color="#047857" /> Staff Credentials Vault & Impersonation
+                  <ShieldCheck size={20} color="#047857" /> {isSuperAdmin ? 'Staff Credentials Vault & Management' : 'Staff Directory & Role Management'}
                 </h2>
                 <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-                  All Admins and Managers credentials are bound with dual-password authentication. Super Admin can view credentials and jump into their dashboard.
+                  {isSuperAdmin
+                    ? 'Edit staff details, change roles, reassign properties, remove accounts, view credentials, or switch dashboards.'
+                    : 'Manage property Managers, Front Desk, and House Keeping staff — edit details, change roles, or remove access.'}
                 </p>
               </div>
 
@@ -2039,211 +2008,37 @@ Login Portal: ${loginUrl}
                   onClick={() => setShowCreateManagerModal(true)}
                   style={{ padding: '8px 14px', fontSize: '12px' }}
                 >
-                  <UserPlus size={14} /> Provision Admin / Manager
+                  <UserPlus size={14} /> {isSuperAdmin ? 'Provision Admin / Manager' : 'Add Employee / Manager'}
                 </button>
               </div>
             </div>
 
-            {/* Scope Toggle + Dual Password Banner */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Filter Accounts:</span>
-              <button
-                type="button"
-                className={vaultScope === 'property' ? 'btn-main' : 'btn-sub'}
-                onClick={() => setVaultScope('property')}
-                style={{ padding: '6px 12px', fontSize: '12px' }}
-              >
-                {activeProperty?.propertyCode ? `[${activeProperty.propertyCode}] ` : ''}
-                {activeProperty?.firmName || 'Selected Property'} ({staffList.filter(m => m.propertyId === activePropertyId || (m.role === 'Admin' && !m.propertyId)).length})
-              </button>
-              <button
-                type="button"
-                className={vaultScope === 'all' ? 'btn-main' : 'btn-sub'}
-                onClick={() => setVaultScope('all')}
-                style={{ padding: '6px 12px', fontSize: '12px' }}
-              >
-                All Properties ({staffList.length})
-              </button>
-            </div>
-
-            <div style={{
-              background: '#ecfdf5',
-              border: '1px solid #a7f3d0',
-              borderRadius: 'var(--radius-md)',
-              padding: '12px 16px',
-              marginBottom: '20px',
-              fontSize: '12px',
-              color: '#065f46',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px'
-            }}>
-              <CheckCircle2 size={16} color="#047857" style={{ flexShrink: 0 }} />
-              <span>
-                <strong>Dual-Password System Active:</strong> When an Admin or Manager updates their temporary password, both their temporary password and their new password remain permanently bound and functional for login.
-              </span>
-            </div>
-
-            {(() => {
-              const filteredStaffList = vaultScope === 'all'
-                ? staffList
-                : staffList.filter(m => m.propertyId === activePropertyId || (m.role === 'Admin' && !m.propertyId));
-
-              if (staffLoading) {
-                return (
-                  <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    Loading staff vault records...
-                  </div>
-                );
-              }
-
-              if (staffList.length === 0) {
-                return (
-                  <div className="empty-state" style={{ padding: '40px 0' }}>
-                    <p>No staff members provisioned yet. Click "Provision Admin / Manager" to get started.</p>
-                  </div>
-                );
-              }
-
-              if (filteredStaffList.length === 0) {
-                return (
-                  <div className="empty-state" style={{ padding: '40px 0' }}>
-                    <p style={{ margin: '0 0 10px 0' }}>
-                      No login accounts assigned to {activeProperty?.propertyCode ? `[${activeProperty.propertyCode}] ` : ''}{activeProperty?.firmName || 'this property'}.
-                    </p>
-                    <button
-                      type="button"
-                      className="btn-sub"
-                      onClick={() => setVaultScope('all')}
-                      style={{ padding: '7px 14px', fontSize: '12px' }}
-                    >
-                      Show All Properties ({staffList.length})
-                    </button>
-                  </div>
-                );
-              }
-
-              return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {filteredStaffList.map((m) => {
-                  const isAdminUser = m.role === 'Admin';
-                  return (
-                    <div
-                      key={m.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '14px 18px',
-                        background: '#ffffff',
-                        border: `1.5px solid ${isAdminUser ? '#c7d2fe' : '#e2e8f0'}`,
-                        borderRadius: 'var(--radius-md)',
-                        gap: '12px',
-                        flexWrap: 'wrap'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div style={{
-                          width: '42px',
-                          height: '42px',
-                          borderRadius: '50%',
-                          background: isAdminUser ? '#4f46e5' : '#047857',
-                          color: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '14px',
-                          fontWeight: 700
-                        }}>
-                          {m.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <strong style={{ fontSize: '14px', color: 'var(--text-main)' }}>{m.name}</strong>
-                            <span style={{
-                              fontSize: '10px',
-                              fontWeight: 800,
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              background: isAdminUser ? '#eef2ff' : '#ecfdf5',
-                              color: isAdminUser ? '#4f46e5' : '#047857',
-                              border: `1px solid ${isAdminUser ? '#c7d2fe' : '#a7f3d0'}`
-                            }}>
-                              {m.role ? m.role.toUpperCase() : 'MANAGER'}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                            Login: <span style={{ color: '#0284c7', fontWeight: 600 }}>{m.email}</span>
-                          </div>
-                          <div style={{ fontSize: '11px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
-                            <span>Assigned Property:</span>
-                            {m.propertyCode && (
-                              <span style={{
-                                fontFamily: 'monospace',
-                                fontWeight: 700,
-                                background: '#ccfbf1',
-                                color: '#0f766e',
-                                padding: '1px 5px',
-                                borderRadius: '3px',
-                                fontSize: '10px',
-                                border: '1px solid #99f6e4'
-                              }}>
-                                {m.propertyCode}
-                              </span>
-                            )}
-                            <strong style={{ color: 'var(--text-main)' }}>{m.propertyName || 'All Properties'}</strong>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: 'auto', flexWrap: 'wrap' }}>
-                        {m.tempPassword ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#fef3c7', padding: '6px 10px', borderRadius: '6px', border: '1px solid #fde68a' }}>
-                            <span style={{ fontSize: '11px', color: '#92400e', fontWeight: 600 }}>Password:</span>
-                            <span className="mono" style={{ fontSize: '12px', fontWeight: 800, color: '#b45309' }}>
-                              {m.tempPassword}
-                            </span>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ padding: '2px', color: '#b45309' }}
-                              title="Copy Credentials"
-                              onClick={() => handleCopyStaffCredentials(m)}
-                            >
-                              {vaultCopiedId === m.id ? <Check size={14} color="#047857" /> : <Copy size={14} />}
-                            </button>
-                          </div>
-                        ) : (
-                          <span style={{ fontSize: '11px', color: '#64748b', fontStyle: 'italic' }}>
-                            Password active
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          className="btn-main"
-                          disabled={impersonatingId === m.id}
-                          style={{
-                            padding: '6px 12px',
-                            fontSize: '12px',
-                            background: '#0284c7',
-                            borderColor: '#0284c7',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px'
-                          }}
-                          onClick={() => handleImpersonate(m.id)}
-                          title={`Switch and view dashboard as ${m.name}`}
-                        >
-                          <Eye size={14} /> {impersonatingId === m.id ? 'Switching...' : 'View Dashboard As'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+            {isSuperAdmin && (
+              <div style={{
+                background: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                borderRadius: 'var(--radius-md)',
+                padding: '12px 16px',
+                marginBottom: '20px',
+                fontSize: '12px',
+                color: '#065f46',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}>
+                <CheckCircle2 size={16} color="#047857" style={{ flexShrink: 0 }} />
+                <span>
+                  <strong>Dual-Password System Active:</strong> When an Admin or Manager updates their temporary password, both their temporary password and their new password remain permanently bound and functional for login.
+                </span>
               </div>
-              );
-            })()}
+            )}
+
+            <StaffAccountsSection
+              managersList={staffList}
+              loadingManagers={staffLoading}
+              onRefreshManagers={fetchStaffVault}
+              defaultScope="property"
+            />
           </div>
         </div>
       )}
@@ -2264,7 +2059,7 @@ Login Portal: ${loginUrl}
       )}
 
       {editingRoom && (
-        <div className="modal-overlay" onClick={() => setEditingRoom(null)}>
+        <div className="modal-overlay" {...backdropCloseProps(() => setEditingRoom(null))}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
             <div className="modal-header-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

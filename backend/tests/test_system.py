@@ -895,5 +895,131 @@ def test_bulk_import_bookings(client):
     assert mgr_import.json()["importedCount"] == 1
 
 
+def test_staff_edit_role_change_and_delete(client):
+    """Super Admin and Admin can edit staff details, change roles, reassign properties, and delete staff safely."""
+    admin_login = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    super_headers = {"Authorization": f"Bearer {admin_login.json()['token']}"}
+
+    # Create two properties
+    p1 = client.post("/api/properties", json={"firmName": "Staff Test Hotel A", "propertyCode": "STA1"}, headers=super_headers)
+    assert p1.status_code == 200
+    firm_a = p1.json()["firmId"]
+
+    p2 = client.post("/api/properties", json={"firmName": "Staff Test Hotel B", "propertyCode": "STB1"}, headers=super_headers)
+    assert p2.status_code == 200
+    firm_b = p2.json()["firmId"]
+
+    # Create an Admin and a Manager
+    adm_res = client.post("/api/managers/create", json={
+        "name": "Ops Admin",
+        "email": "ops_admin@hotel.com",
+        "propertyId": "all",
+        "tempPassword": "OpsAdminPass1",
+        "role": "Admin"
+    }, headers=super_headers)
+    assert adm_res.status_code == 200
+    ops_admin_id = adm_res.json()["manager"]["id"]
+
+    mgr_res = client.post("/api/managers/create", json={
+        "name": "Desk Lead",
+        "email": "desk_lead@hotel.com",
+        "propertyId": firm_a,
+        "tempPassword": "DeskLeadPass1",
+        "role": "Manager"
+    }, headers=super_headers)
+    assert mgr_res.status_code == 200
+    mgr_id = mgr_res.json()["manager"]["id"]
+
+    ops_login = client.post("/api/auth/manager/login", json={
+        "identity": "ops_admin@hotel.com",
+        "password": "OpsAdminPass1"
+    })
+    assert ops_login.status_code == 200
+    ops_headers = {"Authorization": f"Bearer {ops_login.json()['token']}"}
+
+    # Admin can edit Manager and reassign to Hotel B
+    upd_by_admin = client.put(f"/api/managers/{mgr_id}", json={
+        "name": "Desk Lead Updated",
+        "propertyId": firm_b
+    }, headers=ops_headers)
+    assert upd_by_admin.status_code == 200, upd_by_admin.text
+    assert upd_by_admin.json()["manager"]["name"] == "Desk Lead Updated"
+    assert upd_by_admin.json()["manager"]["propertyId"] == firm_b
+
+    # Admin CANNOT promote a Manager to Admin, delete self, or delete another Admin
+    promote_by_admin = client.put(f"/api/managers/{mgr_id}", json={"role": "Admin"}, headers=ops_headers)
+    assert promote_by_admin.status_code == 403
+    del_self_by_admin = client.delete(f"/api/managers/{ops_admin_id}", headers=ops_headers)
+    assert del_self_by_admin.status_code == 400
+
+    adm2_res = client.post("/api/managers/create", json={
+        "name": "Ops Admin Two",
+        "email": "ops_admin2@hotel.com",
+        "propertyId": "all",
+        "tempPassword": "OpsAdminPass2",
+        "role": "Admin"
+    }, headers=super_headers)
+    assert adm2_res.status_code == 200
+    ops_admin2_id = adm2_res.json()["manager"]["id"]
+    del_other_admin = client.delete(f"/api/managers/{ops_admin2_id}", headers=ops_headers)
+    assert del_other_admin.status_code == 403
+
+    # Super Admin CAN promote Manager -> Admin (clears property link cleanly)
+    promote_by_super = client.put(f"/api/managers/{mgr_id}", json={"role": "Admin"}, headers=super_headers)
+    assert promote_by_super.status_code == 200, promote_by_super.text
+    assert promote_by_super.json()["manager"]["role"] == "Admin"
+    assert promote_by_super.json()["manager"]["propertyId"] is None
+
+    # Create and edit/move Front Desk employee -> House Keeping on Hotel B
+    emp_create = client.post(f"/api/properties/{firm_a}/employees", json={
+        "name": "Ramesh",
+        "role": "Front Desk"
+    }, headers=ops_headers)
+    assert emp_create.status_code == 200
+    emp_id = emp_create.json()["id"]
+
+    emp_update = client.put(f"/api/employees/{emp_id}", json={
+        "name": "Ramesh Kumar",
+        "role": "House Keeping",
+        "firmId": firm_b
+    }, headers=ops_headers)
+    assert emp_update.status_code == 200
+    assert emp_update.json()["role"] == "House Keeping"
+    assert emp_update.json()["firmId"] == firm_b
+
+    # Delete employee & delete manager account; properties remain intact
+    emp_del = client.delete(f"/api/employees/{emp_id}", headers=ops_headers)
+    assert emp_del.status_code == 200
+    mgr_del = client.delete(f"/api/managers/{mgr_id}", headers=super_headers)
+    assert mgr_del.status_code == 200
+    props_after = client.get("/api/properties", headers=super_headers).json()
+    assert any(p["firmId"] == firm_a for p in props_after)
+    assert any(p["firmId"] == firm_b for p in props_after)
+
+
+def test_sse_broadcast_sync_from_worker_thread():
+    """broadcast_sync from a sync worker thread delivers SSE events onto the main asyncio loop."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.app.services.event_bus import event_bus, broadcast_sync
+
+    async def run_scenario():
+        q = await event_bus.subscribe("firm_sse_test")
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(broadcast_sync, "firm_sse_test", "EXPENSE_UPDATED", {"id": "EXP-1"}).result(timeout=2)
+            msg = await asyncio.wait_for(q.get(), timeout=2)
+            assert "event: EXPENSE_UPDATED" in msg
+            assert "EXP-1" in msg
+        finally:
+            await event_bus.unsubscribe("firm_sse_test", q)
+
+    asyncio.run(run_scenario())
+
+
+
 
 

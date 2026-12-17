@@ -14,6 +14,7 @@ from backend.models import (
 from backend.schemas import PropertyCreateRequest, PropertyUpdateRequest, PropertyResponse
 from backend.app.core.config import SECRET_KEY, ALGORITHM, DEFAULT_ROOMS
 from backend.app.core.formatters import format_property_response
+from backend.app.services.event_bus import broadcast_sync
 
 router = APIRouter(prefix="/properties", tags=["Properties"])
 
@@ -156,6 +157,7 @@ def create_property(
     db.add(RegisterStateModel(firm_id=firm_id, is_open=True))
     db.commit()
     db.refresh(new_prop)
+    broadcast_sync(None, "PROPERTY_SYNC", {"firmId": firm_id})
 
     return format_property_response(new_prop)
 
@@ -252,6 +254,7 @@ def update_property(
 
     db.commit()
     db.refresh(prop)
+    broadcast_sync(firm_id, "PROPERTY_SYNC", {"firmId": firm_id})
     return format_property_response(prop)
 
 @router.delete("/{firm_id}")
@@ -292,6 +295,7 @@ def delete_property(
 
     db.delete(prop)
     db.commit()
+    broadcast_sync(None, "PROPERTY_SYNC", {"firmId": firm_id, "deleted": True})
 
     return {"success": True, "message": f"Property '{prop_name}' deleted successfully."}
 

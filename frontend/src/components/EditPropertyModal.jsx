@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { api } from '../services/api';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import { 
   Building2, 
   Upload, 
@@ -157,7 +158,7 @@ export const EditPropertyModal = ({ isOpen, property, onClose }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div 
         className="modal-card" 
         onClick={(e) => e.stopPropagation()} 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Download, IdCard, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useDocumentSrc } from '../utils/storedDocuments';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 
 export const IDCardViewerModal = ({ booking, onClose }) => {
   // The scan is either the selected document's data URL or its Dropbox copy (docId)
@@ -29,7 +30,7 @@ export const IDCardViewerModal = ({ booking, onClose }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '720px' }}>
         <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

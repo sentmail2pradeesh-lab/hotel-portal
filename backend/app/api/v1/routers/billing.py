@@ -10,6 +10,7 @@ from backend.models import PropertyAccount, BillModel, BookingModel
 from backend.schemas import BillCreate, BillUpdate, BillResponse
 from backend.app.core.security import get_current_property, confidential_access_allowed
 from backend.app.core.formatters import format_bill_response
+from backend.app.services.event_bus import broadcast_sync
 
 router = APIRouter(prefix="/bills", tags=["Billing"])
 
@@ -71,6 +72,7 @@ def create_bill(
     db.add(new_b)
     db.commit()
     db.refresh(new_b)
+    broadcast_sync(current_user.firm_id, "BILL_UPDATED", {"id": new_b.id})
 
     return format_bill_response(new_b, current_user.firm_name)
 
@@ -117,6 +119,7 @@ def update_bill(
 
     db.commit()
     db.refresh(b)
+    broadcast_sync(current_user.firm_id, "BILL_UPDATED", {"id": b.id})
 
     return format_bill_response(b, current_user.firm_name)
 
@@ -133,5 +136,6 @@ def delete_bill(
     if b:
         db.delete(b)
         db.commit()
+        broadcast_sync(current_user.firm_id, "BILL_UPDATED", {"id": bill_id, "deleted": True})
     return {"success": True}
 

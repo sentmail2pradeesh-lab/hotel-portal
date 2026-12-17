@@ -157,6 +157,7 @@ def toggle_register_status(
         state.is_open = not state.is_open
     db.commit()
     db.refresh(state)
+    broadcast_sync(current_user.firm_id, "REGISTER_UPDATED", {"isOpen": state.is_open})
     return RegisterStateResponse(isOpen=state.is_open)
 
 @router.get("/system/feature-toggles")
@@ -203,6 +204,7 @@ def update_feature_toggles(
     else:
         ft.features_json = json.dumps(req.features)
     db.commit()
+    broadcast_sync(None, "PROPERTY_SYNC", {"role": req.role})
     return {"success": True, "role": req.role, "features": req.features}
 
 @router.post("/bookings/check-auto-archive")

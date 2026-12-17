@@ -1,6 +1,8 @@
 import os
 import sys
 import json
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional, List
 from fastapi import FastAPI, Depends, HTTPException, Header, status
@@ -48,6 +50,7 @@ from backend.app.core.formatters import (
     format_property_response, format_booking_response, format_bill_response
 )
 from backend.app.services.booking_service import generate_next_booking_id
+from backend.app.services.event_bus import event_bus
 from backend.app.api.v1.api_router import api_router
 
 # Initialize database schema tables
@@ -246,11 +249,17 @@ def sanitize_orphan_rooms():
 
 sanitize_orphan_rooms()
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    event_bus.set_loop(asyncio.get_running_loop())
+    yield
+
 # Application Initialization
 app = FastAPI(
     title="Enterprise Hotel PMS API",
     description="Multi-tenant backend for real-time simultaneous multi-device property management.",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=lifespan
 )
 
 # CORS Configuration

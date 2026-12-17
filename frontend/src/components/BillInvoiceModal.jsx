@@ -5,6 +5,7 @@ import { Download, Printer, X, Building2, Edit3, FileText, CheckCircle2 } from '
 import { useHotel } from '../context/HotelContext';
 import { listDocuments, storeDocument } from '../services/api';
 import { showError, showWarning } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 
 // onSave is given only for a new, unsaved bill; saved bills are opened without it
 export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
@@ -62,7 +63,7 @@ export const BillInvoiceModal = ({ bill, onClose, onEditBill, onSave }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px' }}>
         <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

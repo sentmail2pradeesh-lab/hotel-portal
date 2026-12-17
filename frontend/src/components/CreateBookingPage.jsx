@@ -7,6 +7,7 @@ import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
 import { showWarning } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
   ArrowLeft, Upload, X, FileText, User, Phone,
   Mail, Calendar, CreditCard, Hash, ShieldCheck,
@@ -1289,7 +1290,7 @@ export const CreateBookingPage = () => {
 
       {/* Booking Summary Confirmation Sheet Modal (Requirement 15) */}
       {showSummaryModal && (
-        <div className="modal-overlay" onClick={() => setShowSummaryModal(false)}>
+        <div className="modal-overlay" {...backdropCloseProps(() => setShowSummaryModal(false))}>
           <div 
             className="modal-card" 
             onClick={(e) => e.stopPropagation()} 

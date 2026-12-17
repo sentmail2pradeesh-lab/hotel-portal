@@ -9,8 +9,9 @@ from backend.database import get_db
 from backend.models import ManagerAccount, PropertyAccount, RoomModel, RegisterStateModel
 from backend.schemas import (
     ManagerRegisterRequest, ManagerLoginRequest, RegisterRequest, LoginRequest,
-    UserProfileResponse, ProfileUpdateRequest, ManagerCreateRequest, ChangePasswordRequest
+    UserProfileResponse, ProfileUpdateRequest, ManagerCreateRequest, ManagerUpdateRequest, ChangePasswordRequest
 )
+from backend.app.services.event_bus import broadcast_sync
 from backend.app.core.config import SECRET_KEY, ALGORITHM, DEFAULT_ROOMS
 from backend.app.core.security import (
     hash_password, verify_password, create_access_token,
@@ -585,6 +586,7 @@ def create_manager_account(
     db.refresh(mgr_user)
     if prop:
         db.refresh(prop)
+    broadcast_sync(None, "STAFF_UPDATED", {"id": mgr_user.id})
 
     return {
         "success": True,
@@ -635,6 +637,144 @@ def list_managers(
             "tempPassword": m.temp_password_plain if caller_role in ["Overall Admin", "Super Admin"] else None
         })
     return result
+
+@router.put("/managers/{manager_id}")
+def update_manager_account(
+    manager_id: str,
+    req: ManagerUpdateRequest,
+    db: Session = Depends(get_db),
+    mgr_token_payload: dict = Depends(get_manager_me)
+):
+    caller_role = mgr_token_payload.get("role")
+    caller_id = mgr_token_payload.get("id")
+    if caller_role not in ["Overall Admin", "Super Admin", "Admin"]:
+        raise HTTPException(status_code=403, detail="Unauthorized to edit staff accounts.")
+
+    mgr_user = db.query(ManagerAccount).filter(ManagerAccount.id == manager_id).first()
+    if not mgr_user:
+        raise HTTPException(status_code=404, detail="Staff account not found.")
+
+    if mgr_user.role in ["Overall Admin", "Super Admin"]:
+        raise HTTPException(status_code=403, detail="Cannot modify a Super Admin account here.")
+    if mgr_user.role == "Admin" and caller_role not in ["Overall Admin", "Super Admin"]:
+        raise HTTPException(status_code=403, detail="Only Super Admin can edit an Admin account.")
+
+    if req.role is not None:
+        target_role = "Admin" if req.role == "Admin" else "Manager"
+        if target_role == "Admin" and caller_role not in ["Overall Admin", "Super Admin"]:
+            raise HTTPException(status_code=403, detail="Only Super Admin can assign the Admin role.")
+        if mgr_user.id == caller_id and target_role != mgr_user.role:
+            raise HTTPException(status_code=400, detail="You cannot change your own role.")
+        mgr_user.role = target_role
+
+    if req.name is not None:
+        clean_name = req.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Full name cannot be empty.")
+        mgr_user.name = clean_name
+
+    if req.email is not None:
+        clean_email = req.email.strip().lower()
+        if len(clean_email) < 3:
+            raise HTTPException(status_code=400, detail="Username or email must be at least 3 characters.")
+        conflict = db.query(ManagerAccount).filter(
+            ManagerAccount.email.ilike(clean_email),
+            ManagerAccount.id != mgr_user.id
+        ).first()
+        if conflict:
+            raise HTTPException(status_code=400, detail=f'Login "{clean_email}" is already used by another account.')
+        mgr_user.email = clean_email
+
+    if req.tempPassword is not None and req.tempPassword.strip():
+        clean_pass = req.tempPassword.strip()
+        if len(clean_pass) < 6:
+            raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+        hashed_pass = hash_password(clean_pass)
+        mgr_user.password_hash = hashed_pass
+        mgr_user.temp_password_hash = hashed_pass
+        mgr_user.temp_password_plain = clean_pass
+
+    final_role = "Admin" if mgr_user.role == "Admin" else "Manager"
+    assigned_prop = None
+
+    if final_role == "Admin":
+        for p in db.query(PropertyAccount).filter(PropertyAccount.manager_id == mgr_user.id).all():
+            p.manager_id = None
+    else:
+        if req.propertyId is not None:
+            clean_prop_id = req.propertyId.strip()
+            if clean_prop_id in ("", "all", "unassigned"):
+                for p in db.query(PropertyAccount).filter(PropertyAccount.manager_id == mgr_user.id).all():
+                    p.manager_id = None
+            else:
+                assigned_prop = db.query(PropertyAccount).filter(PropertyAccount.firm_id == clean_prop_id).first()
+                if not assigned_prop:
+                    raise HTTPException(status_code=404, detail="Selected property was not found.")
+                for p in db.query(PropertyAccount).filter(
+                    PropertyAccount.manager_id == mgr_user.id,
+                    PropertyAccount.firm_id != clean_prop_id
+                ).all():
+                    p.manager_id = None
+                assigned_prop.manager_id = mgr_user.id
+        else:
+            assigned_prop = db.query(PropertyAccount).filter(PropertyAccount.manager_id == mgr_user.id).first()
+
+        for p in db.query(PropertyAccount).filter(PropertyAccount.manager_id == mgr_user.id).all():
+            p.name = mgr_user.name
+            p.email = mgr_user.email
+            p.password_hash = mgr_user.password_hash
+
+    db.commit()
+    db.refresh(mgr_user)
+    if assigned_prop:
+        db.refresh(assigned_prop)
+    broadcast_sync(None, "STAFF_UPDATED", {"id": mgr_user.id})
+
+    return {
+        "success": True,
+        "message": f"{final_role} '{mgr_user.name}' updated successfully.",
+        "manager": {
+            "id": mgr_user.id,
+            "name": mgr_user.name,
+            "email": mgr_user.email,
+            "role": final_role,
+            "propertyId": assigned_prop.firm_id if assigned_prop else None,
+            "propertyCode": assigned_prop.property_code if assigned_prop else ("ALL" if final_role == "Admin" else None),
+            "propertyName": assigned_prop.firm_name if assigned_prop else ("All Properties" if final_role == "Admin" else "Unassigned"),
+            "tempPassword": mgr_user.temp_password_plain if caller_role in ["Overall Admin", "Super Admin"] else None
+        }
+    }
+
+@router.delete("/managers/{manager_id}")
+def delete_manager_account(
+    manager_id: str,
+    db: Session = Depends(get_db),
+    mgr_token_payload: dict = Depends(get_manager_me)
+):
+    caller_role = mgr_token_payload.get("role")
+    caller_id = mgr_token_payload.get("id")
+    if caller_role not in ["Overall Admin", "Super Admin", "Admin"]:
+        raise HTTPException(status_code=403, detail="Unauthorized to delete staff accounts.")
+
+    mgr_user = db.query(ManagerAccount).filter(ManagerAccount.id == manager_id).first()
+    if not mgr_user:
+        raise HTTPException(status_code=404, detail="Staff account not found.")
+
+    if mgr_user.id == caller_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own active account.")
+    if mgr_user.role in ["Overall Admin", "Super Admin"]:
+        raise HTTPException(status_code=403, detail="Cannot delete a Super Admin account.")
+    if mgr_user.role == "Admin" and caller_role not in ["Overall Admin", "Super Admin"]:
+        raise HTTPException(status_code=403, detail="Only Super Admin can delete an Admin account.")
+
+    for p in db.query(PropertyAccount).filter(PropertyAccount.manager_id == mgr_user.id).all():
+        p.manager_id = None
+
+    deleted_name = mgr_user.name
+    db.delete(mgr_user)
+    db.commit()
+    broadcast_sync(None, "STAFF_UPDATED", {"id": manager_id, "deleted": True})
+    return {"success": True, "message": f"Account '{deleted_name}' removed successfully."}
 
 @router.post("/auth/impersonate/{user_id}")
 def impersonate_user(

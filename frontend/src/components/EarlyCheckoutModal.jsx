@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { LogOut, Sparkles, X, ShieldAlert } from 'lucide-react';
 import { localDateStr, formatDate } from '../utils/formatters';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 
 export const EarlyCheckoutModal = ({ isOpen = true, onClose, booking, onConfirm }) => {
   const [createHiddenSlot, setCreateHiddenSlot] = useState(true);
@@ -15,7 +16,7 @@ export const EarlyCheckoutModal = ({ isOpen = true, onClose, booking, onConfirm 
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
         <div className="modal-header-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

@@ -5,6 +5,7 @@ import { IDCardViewerModal } from './IDCardViewerModal';
 import { StoredDocumentImage } from './StoredDocumentImage';
 import { storeIdScan } from '../utils/storedDocuments';
 import { showWarning } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
   Upload, X, CheckCircle2, FileText, Sparkles, User, Phone, 
   Mail, BedDouble, Calendar, CreditCard, Hash, FileCheck, ShieldCheck,
@@ -342,7 +343,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
 
   return (
     <>
-      <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-overlay" {...backdropCloseProps(onClose)}>
         <div className="modal-card booking-modal-pro" onClick={(e) => e.stopPropagation()}>
           {/* Modal Header */}
           <div className="booking-modal-header-pro">

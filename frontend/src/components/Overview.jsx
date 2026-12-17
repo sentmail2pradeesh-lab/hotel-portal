@@ -6,6 +6,7 @@ import { MyPropertiesStrip } from './MyPropertiesStrip';
 import { localDateStr, formatCurrency, formatDate, exportToCSV } from '../utils/formatters';
 import { api } from '../services/api';
 import { showWarning } from '../utils/toast';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
   PlusCircle,
   ShieldCheck,
@@ -1464,7 +1465,7 @@ export const Overview = () => {
 
           {/* 6. MODAL: EDIT ROOM NUMBER & STAFF STATUS (Super Admin & Admin only) */}
           {editingRoom && (
-            <div className="modal-overlay" onClick={() => setEditingRoom(null)}>
+            <div className="modal-overlay" {...backdropCloseProps(() => setEditingRoom(null))}>
               <div className="modal-card" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px' }}>
                 <div className="modal-header-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

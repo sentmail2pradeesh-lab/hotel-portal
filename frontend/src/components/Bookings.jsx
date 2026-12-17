@@ -11,6 +11,7 @@ import { hasIdScan } from '../utils/storedDocuments';
 import { GenerateBillModal } from './GenerateBillModal';
 import { AllotRoomModal } from './AllotRoomModal';
 import { ImportBookingsModal } from './ImportBookingsModal';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
   Plus, Search, Trash2, Edit2, CheckCircle2, BedDouble, PhoneCall,
   Clock, LogIn, LogOut, FileText, UserCheck, Mail, EyeOff, Calendar, Filter,
@@ -954,7 +955,7 @@ export const Bookings = () => {
 
       {/* Settle Outstanding Balance to Checkout Modal (Requirements 7 & 11) */}
       {settleCheckoutBooking && (
-        <div className="modal-overlay" onClick={() => setSettleCheckoutBooking(null)}>
+        <div className="modal-overlay" {...backdropCloseProps(() => setSettleCheckoutBooking(null))}>
           <div
             className="modal-card"
             onClick={(e) => e.stopPropagation()}

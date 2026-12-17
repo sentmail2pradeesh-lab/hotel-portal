@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { api } from '../services/api';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import { 
   Building2, 
   Upload, 
@@ -154,7 +155,7 @@ export const AddPropertyModal = ({ isOpen, onClose }) => {
   if (!isOpen || !isSuperAdmin) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px', maxHeight: '90vh', overflowY: 'auto' }}>
         
         {/* Modal Header */}

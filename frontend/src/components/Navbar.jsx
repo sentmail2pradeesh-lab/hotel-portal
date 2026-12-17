@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import { 
   LayoutDashboard, 
   BookOpen, 
@@ -328,7 +329,7 @@ export const Navbar = () => {
 
       {/* Shift Register Status Modal */}
       {showShiftModal && (
-        <div className="modal-overlay" onClick={() => setShowShiftModal(false)}>
+        <div className="modal-overlay" {...backdropCloseProps(() => setShowShiftModal(false))}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
             <div className="modal-header-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

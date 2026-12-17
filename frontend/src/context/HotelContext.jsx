@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { api, API_BASE_URL } from '../services/api';
 import { toast, showError, showWarning } from '../utils/toast';
@@ -173,8 +173,15 @@ export const HotelProvider = ({ children }) => {
   }, [navigate]);
 
   // Fetch all operational property data in a single atomic payload from API
+  const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
   const refreshPropertyData = useCallback(async () => {
     if (!activePropertyId) return;
+    if (syncInFlightRef.current) {
+      syncQueuedRef.current = true;
+      return;
+    }
+    syncInFlightRef.current = true;
     try {
       const data = await api.syncPropertyData();
       if (data) {
@@ -210,6 +217,12 @@ export const HotelProvider = ({ children }) => {
       console.warn('Backend server disconnected or sync error:', err);
       setIsServerConnected(false);
       // Resilience guarantee: NEVER wipe out existing React state on network glitches
+    } finally {
+      syncInFlightRef.current = false;
+      if (syncQueuedRef.current) {
+        syncQueuedRef.current = false;
+        refreshPropertyData();
+      }
     }
   }, [activePropertyId]);
 
@@ -293,12 +306,12 @@ export const HotelProvider = ({ children }) => {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Poll every 25 seconds while tab is active to preserve resources and eliminate lag
+    // Poll every 15 seconds while tab is active as a resilient fallback alongside SSE
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
         refreshPropertyData();
       }
-    }, 25000);
+    }, 15000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -306,48 +319,93 @@ export const HotelProvider = ({ children }) => {
     };
   }, [manager, activePropertyId, refreshPropertyData]);
 
-  // Real-Time Multi-Clerk Synchronization (SSE)
+  // Real-Time Multi-Clerk Synchronization (SSE) with debounced refresh and auto-recovery
   useEffect(() => {
     if (!activePropertyId || !manager) return;
     const token = getSessionItem('frontdesk_jwt_token');
     if (!token) return;
 
     let eventSource = null;
-    try {
-      const sseBase = API_BASE_URL.replace(/\/api$/, '');
-      const sseUrl = `${sseBase}/api/v1/events/stream/${encodeURIComponent(activePropertyId)}?token=${encodeURIComponent(token)}`;
-      eventSource = new EventSource(sseUrl);
+    let reconnectTimer = null;
+    let debounceTimer = null;
+    let unmounted = false;
 
-      const handleRemoteUpdate = () => {
+    const scheduleRefresh = (refreshProperties = false, refreshEmployees = false) => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
         refreshPropertyData();
-      };
-
-      eventSource.addEventListener('BOOKING_CREATED', handleRemoteUpdate);
-      eventSource.addEventListener('BOOKING_UPDATED', handleRemoteUpdate);
-      eventSource.addEventListener('CHECK_IN', handleRemoteUpdate);
-      eventSource.addEventListener('CHECK_OUT', handleRemoteUpdate);
-      eventSource.addEventListener('ROOM_ALLOTTED', handleRemoteUpdate);
-      eventSource.addEventListener('ROOM_CLEANLINESS_UPDATED', handleRemoteUpdate);
-      eventSource.addEventListener('NIGHT_AUDIT_COMPLETED', handleRemoteUpdate);
-
-      let sseFailures = 0;
-      eventSource.onopen = () => {
-        sseFailures = 0;
-      };
-
-      eventSource.onerror = () => {
-        sseFailures += 1;
-        if (sseFailures >= 3 && eventSource) {
-          // Stop rapid browser reconnect loops if backend is down or token is invalid;
-          // periodic sync polling continues safely.
-          eventSource.close();
+        if (refreshProperties) {
+          api.getManagerMe().then((mgrMe) => {
+            if (mgrMe?.properties) setPropertiesList(mgrMe.properties);
+          }).catch(() => {});
         }
-      };
-    } catch (e) {
-      console.warn('SSE subscription notice:', e);
-    }
+        if (refreshEmployees) {
+          api.getEmployees(activePropertyId).then((empList) => {
+            if (Array.isArray(empList)) setEmployees(empList);
+          }).catch(() => {});
+        }
+      }, 150);
+    };
+
+    const connectSSE = () => {
+      if (unmounted) return;
+      try {
+        const sseBase = API_BASE_URL.replace(/\/api$/, '');
+        const sseUrl = `${sseBase}/api/v1/events/stream/${encodeURIComponent(activePropertyId)}?token=${encodeURIComponent(token)}`;
+        eventSource = new EventSource(sseUrl);
+
+        const propertySyncHandler = () => scheduleRefresh(false, false);
+        const globalSyncHandler = () => scheduleRefresh(true, false);
+        const employeeSyncHandler = () => scheduleRefresh(false, true);
+
+        [
+          'BOOKING_CREATED',
+          'BOOKING_UPDATED',
+          'CHECK_IN',
+          'CHECK_OUT',
+          'ROOM_ALLOTTED',
+          'ROOM_CLEANLINESS_UPDATED',
+          'NIGHT_AUDIT_COMPLETED',
+          'EXPENSE_UPDATED',
+          'BILL_UPDATED',
+          'ROOM_UPDATED',
+          'REGISTER_UPDATED'
+        ].forEach((evtName) => eventSource.addEventListener(evtName, propertySyncHandler));
+
+        eventSource.addEventListener('STAFF_UPDATED', globalSyncHandler);
+        eventSource.addEventListener('PROPERTY_SYNC', globalSyncHandler);
+        eventSource.addEventListener('EMPLOYEE_UPDATED', employeeSyncHandler);
+
+        let sseFailures = 0;
+        eventSource.onopen = () => {
+          sseFailures = 0;
+        };
+
+        eventSource.onerror = () => {
+          sseFailures += 1;
+          if (sseFailures >= 3 && eventSource) {
+            // Pause rapid browser reconnect attempts, then reconnect once after 30s
+            eventSource.close();
+            eventSource = null;
+            if (!unmounted && !reconnectTimer) {
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                connectSSE();
+              }, 30000);
+            }
+          }
+        };
+      } catch (e) {
+        console.warn('SSE subscription notice:', e);
+      }
+    };
+
+    connectSSE();
 
     return () => {
+      unmounted = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (eventSource) {
         eventSource.close();
       }
@@ -535,7 +593,7 @@ export const HotelProvider = ({ children }) => {
     }
   };
 
-  // Direct User Creation by Super Admin (Admin/Manager) or Admin (Manager)
+  // Direct User Creation / Editing / Deletion by Super Admin or Admin
   const createManager = async (name, email, propertyId, tempPassword, role = "Manager") => {
     try {
       const res = await api.createManager(name, email, propertyId, tempPassword, role);
@@ -546,6 +604,32 @@ export const HotelProvider = ({ children }) => {
       return { success: true, message: res.message, manager: res.manager };
     } catch (err) {
       return { success: false, message: err.message || 'Failed to create user.' };
+    }
+  };
+
+  const updateManager = async (managerId, data) => {
+    try {
+      const res = await api.updateManager(managerId, data);
+      const mgrMe = await api.getManagerMe();
+      if (mgrMe?.properties) {
+        setPropertiesList(mgrMe.properties);
+      }
+      return { success: true, message: res.message, manager: res.manager };
+    } catch (err) {
+      return { success: false, message: err.message || 'Failed to update staff account.' };
+    }
+  };
+
+  const deleteManager = async (managerId) => {
+    try {
+      const res = await api.deleteManager(managerId);
+      const mgrMe = await api.getManagerMe();
+      if (mgrMe?.properties) {
+        setPropertiesList(mgrMe.properties);
+      }
+      return { success: true, message: res.message };
+    } catch (err) {
+      return { success: false, message: err.message || 'Failed to delete staff account.' };
     }
   };
 
@@ -791,6 +875,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const confirmed = await api.confirmBooking(bookingId);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? confirmed : b)));
+      refreshPropertyData();
     } catch (err) {
       console.error('Failed to confirm booking:', err);
       showError(err.message || 'Failed to confirm booking.');
@@ -802,6 +887,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const checkedIn = await api.checkInBooking(bookingId);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? checkedIn : b)));
+      refreshPropertyData();
     } catch (err) {
       console.error('Failed to check in booking:', err);
       showError(err.message || 'Failed to check in booking.');
@@ -813,6 +899,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const updated = await api.allotRoom(bookingId, room, status, isGuaranteed);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
+      refreshPropertyData();
       return updated;
     } catch (err) {
       console.error('Failed to allot room:', err);
@@ -826,6 +913,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const checkedOut = await api.checkOutBooking(bookingId);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? checkedOut : b)));
+      refreshPropertyData();
       return { success: true, booking: checkedOut };
     } catch (err) {
       console.error('Failed to check out booking:', err);
@@ -847,6 +935,7 @@ export const HotelProvider = ({ children }) => {
           return updatedList;
         });
       }
+      refreshPropertyData();
       return { success: true, res };
     } catch (err) {
       console.error('Failed to process early check out:', err);
@@ -874,6 +963,7 @@ export const HotelProvider = ({ children }) => {
     try {
       await api.deleteBooking(id);
       setBookings((prev) => prev.filter((b) => b.id !== id));
+      refreshPropertyData();
       return { success: true };
     } catch (err) {
       console.error('Failed to delete booking:', err);
@@ -888,6 +978,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const created = await api.createExpense(newExpense);
       setExpenses((prev) => [created, ...prev]);
+      refreshPropertyData();
       return { success: true, expense: created };
     } catch (err) {
       console.error('Failed to add expense:', err);
@@ -900,6 +991,7 @@ export const HotelProvider = ({ children }) => {
     try {
       await api.deleteExpense(id);
       setExpenses((prev) => prev.filter((e) => e.id !== id));
+      refreshPropertyData();
       return { success: true };
     } catch (err) {
       console.error('Failed to delete expense:', err);
@@ -912,6 +1004,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const updated = await api.updateExpense(id, updatedFields);
       setExpenses((prev) => prev.map((e) => (e.id === id ? updated : e)));
+      refreshPropertyData();
       return { success: true, expense: updated };
     } catch (err) {
       console.error('Failed to update expense:', err);
@@ -926,6 +1019,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const created = await api.createBill(newBill);
       setBills((prev) => [created, ...prev]);
+      refreshPropertyData();
       return created;
     } catch (err) {
       console.error('Failed to add bill:', err);
@@ -939,6 +1033,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const updated = await api.updateBill(updatedBill);
       setBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      refreshPropertyData();
       return { success: true, bill: updated };
     } catch (err) {
       console.error('Failed to update bill:', err);
@@ -996,6 +1091,7 @@ export const HotelProvider = ({ children }) => {
     try {
       await api.deleteBill(id);
       setBills((prev) => prev.filter((b) => b.id !== id));
+      refreshPropertyData();
       return { success: true };
     } catch (err) {
       console.error('Failed to delete bill:', err);
@@ -1007,6 +1103,7 @@ export const HotelProvider = ({ children }) => {
     try {
       const res = await api.toggleRegisterStatus();
       setIsRegisterOpen(res.isOpen);
+      refreshPropertyData();
     } catch (err) {
       console.error('Failed to toggle register:', err);
     }
@@ -1075,6 +1172,8 @@ export const HotelProvider = ({ children }) => {
         isAdminRegistered,
         adminRegister,
         createManager,
+        updateManager,
+        deleteManager,
         changePassword,
         login: managerLogin,
         register: managerRegister,

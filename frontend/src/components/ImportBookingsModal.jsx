@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import readXlsxFile from 'read-excel-file/browser';
 import { useHotel } from '../context/HotelContext';
 import { localDateStr, formatCurrency, formatDate } from '../utils/formatters';
+import { backdropCloseProps } from '../utils/modalBackdrop';
 import { 
   UploadCloud, 
   FileText, 
@@ -509,7 +510,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" {...backdropCloseProps(onClose)}>
       <div 
         className="modal-card" 
         style={{ maxWidth: '980px', width: '95%', maxHeight: '90vh', overflowY: 'auto' }}

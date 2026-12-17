@@ -420,6 +420,7 @@ def bulk_import_bookings(
         imported_list.append(format_booking_response(new_b))
 
     db.commit()
+    broadcast_sync(current_user.firm_id, "BOOKING_CREATED", {"imported": len(imported_list)})
 
     return BulkImportResponse(
         success=True,
@@ -880,5 +881,6 @@ def delete_booking(
                 rm_del.cleanliness_status = "Cleaning in Progress"
         db.delete(b)
         db.commit()
+        broadcast_sync(current_user.firm_id, "BOOKING_UPDATED", {"id": booking_id, "deleted": True})
     return {"success": True}
 
