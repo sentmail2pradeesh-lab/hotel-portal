@@ -81,14 +81,21 @@ if is_sqlite:
     engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=connect_args)
 else:
     # Managed Hostinger MySQL / PostgreSQL configuration:
-    # pool_pre_ping automatically checks connection liveness and reconnects on timeout
-    # pool_recycle recycles connections before Hostinger terminates idle sockets
+    # - Keep a modest LIFO pool so active traffic reuses 1-2 hot connections instead of
+    #   rotating through every slot and triggering Hostinger's max_connections_per_hour quota.
+    # - pool_pre_ping checks liveness on checkout; pool_recycle=1800 avoids excessive 5-min re-auths.
+    pool_size = int(os.getenv("DB_POOL_SIZE", "4"))
+    max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "6"))
+    pool_recycle = int(os.getenv("DB_POOL_RECYCLE", "1800"))
+    connect_args = {"connect_timeout": 10} if SQLALCHEMY_DATABASE_URL.startswith("mysql") else {}
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
         pool_pre_ping=True,
-        pool_recycle=280,
-        pool_size=10,
-        max_overflow=20
+        pool_recycle=pool_recycle,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_use_lifo=True,
+        connect_args=connect_args,
     )
     # Verify the remote connection at startup. Falling back to a local SQLite file
     # silently serves stale data and loses writes, so it is only allowed when

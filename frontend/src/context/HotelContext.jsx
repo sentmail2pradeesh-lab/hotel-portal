@@ -199,8 +199,12 @@ export const HotelProvider = ({ children }) => {
           setFeatureToggles(data.featureToggles);
         }
         setIsServerConnected(true);
-        // Requirement 22: Background Auto-archive check
-        api.checkAutoArchive().catch(() => {});
+        // Requirement 22: Background Auto-archive check (throttled to once every 5 minutes)
+        const now = Date.now();
+        if (!window.__lastAutoArchiveAt || now - window.__lastAutoArchiveAt >= 5 * 60 * 1000) {
+          window.__lastAutoArchiveAt = now;
+          api.checkAutoArchive().catch(() => {});
+        }
       }
     } catch (err) {
       console.warn('Backend server disconnected or sync error:', err);
@@ -326,8 +330,18 @@ export const HotelProvider = ({ children }) => {
       eventSource.addEventListener('ROOM_CLEANLINESS_UPDATED', handleRemoteUpdate);
       eventSource.addEventListener('NIGHT_AUDIT_COMPLETED', handleRemoteUpdate);
 
+      let sseFailures = 0;
+      eventSource.onopen = () => {
+        sseFailures = 0;
+      };
+
       eventSource.onerror = () => {
-        // Automatically reconnects via standard EventSource mechanism
+        sseFailures += 1;
+        if (sseFailures >= 3 && eventSource) {
+          // Stop rapid browser reconnect loops if backend is down or token is invalid;
+          // periodic sync polling continues safely.
+          eventSource.close();
+        }
       };
     } catch (e) {
       console.warn('SSE subscription notice:', e);

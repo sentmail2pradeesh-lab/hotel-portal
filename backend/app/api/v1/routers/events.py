@@ -1,9 +1,8 @@
 import asyncio
 import json
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Header, HTTPException, status
+from fastapi import APIRouter, Request, Query, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
 import jwt
 
 from backend.database import get_db
@@ -23,13 +22,15 @@ def authenticate_event_token(token: str) -> dict:
 @router.get("/stream/{firm_id}")
 async def event_stream(
     firm_id: str,
+    request: Request,
     token: Optional[str] = Query(None),
     authorization: Optional[str] = Header(None),
-    db: Session = Depends(get_db)
 ):
     """
     Server-Sent Events (SSE) live stream for instant multi-clerk front desk synchronization.
-    Enforces strict property-level RBAC/tenant isolation before opening the subscription.
+    Enforces strict property-level RBAC/tenant isolation before opening the subscription,
+    and closes the DB session immediately before streaming so open SSE connections do not
+    hold pooled MySQL connections hostage.
     """
     auth_token = token
     if not auth_token and authorization and authorization.startswith("Bearer "):
@@ -39,7 +40,19 @@ async def event_stream(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token required for SSE stream.")
 
     payload = authenticate_event_token(auth_token)
-    if not verify_property_access(payload, firm_id, db):
+
+    db_dep = request.app.dependency_overrides.get(get_db, get_db)
+    db_gen = db_dep()
+    if hasattr(db_gen, "__next__"):
+        db = next(db_gen)
+        try:
+            allowed = verify_property_access(payload, firm_id, db)
+        finally:
+            db_gen.close()
+    else:
+        allowed = verify_property_access(payload, firm_id, db_gen)
+
+    if not allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to subscribe to events for this property.")
 
     queue = await event_bus.subscribe(firm_id)
