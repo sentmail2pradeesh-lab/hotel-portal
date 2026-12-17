@@ -263,8 +263,14 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       }
     }
 
-    // Requirement 14: Txn ID / UTR is mandatory ONLY for UPI
-    const isUpi = paymentOption === 'UPI (owner upi)' || paymentOption === 'Other UPI' || paidVia.toLowerCase().includes('upi');
+    // Requirement 14: Txn ID / UTR is mandatory ONLY for electronic/UPI payments when not Unpaid
+    const finalTotal = parseFloat(totalAmount) || parseFloat(amountPaid) || 0;
+    const finalAmountPaid = paymentOption === 'Unpaid' 
+      ? 0 
+      : (paymentOption === 'Fully Paid' ? finalTotal : (parseFloat(amountPaid) || 0));
+
+    const finalPaidVia = paymentOption === 'Unpaid' ? 'Pending' : paidVia;
+    const isUpi = finalPaidVia !== 'Pending' && (paymentOption === 'UPI (owner upi)' || paymentOption === 'Other UPI' || finalPaidVia.toLowerCase().includes('upi'));
     if (isUpi && !txnId.trim()) {
       showWarning('Payment Reference Required', `Please enter the Transaction ID / UTR Reference Number for UPI payment.`);
       return;
@@ -272,13 +278,6 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
 
     // Auto-calculate stay status from stay dates
     const autoStatus = getAutoStayStatus(checkIn, checkOut, initialData?.status, 120, initialData?.confirmedAt);
-
-    const finalTotal = parseFloat(totalAmount) || parseFloat(amountPaid) || 0;
-    const finalAmountPaid = paymentOption === 'Unpaid' 
-      ? 0 
-      : (paymentOption === 'Fully Paid' ? finalTotal : (parseFloat(amountPaid) || 0));
-
-    const finalPaidVia = paymentOption === 'Unpaid' ? 'Pending' : paidVia;
 
     const bookingPayload = {
       id: id.trim(),
@@ -319,11 +318,15 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
         const created = await addBooking(bookingPayload);
         bookingId = created?.id;
       }
-      // The new scan replaces the first document and keeps any others
+      // The new scan replaces the first document and keeps any others; don't block close on cloud error so retry doesn't duplicate booking
       if (idCardFile && bookingId) {
-        const scan = await storeIdScan(idCardFile, bookingId, { type: idCardType, number: idCardNumber.trim(), guestName: guestName.trim() });
-        const otherDocs = (initialData?.documents || []).slice(1);
-        await updateBooking(bookingId, { documents: [scan, ...otherDocs], idCard: '', idCardName: idCardFile.name });
+        try {
+          const scan = await storeIdScan(idCardFile, bookingId, { type: idCardType, number: idCardNumber.trim(), guestName: guestName.trim() });
+          const otherDocs = (initialData?.documents || []).slice(1);
+          await updateBooking(bookingId, { documents: [scan, ...otherDocs], idCard: '', idCardName: idCardFile.name });
+        } catch (scanErr) {
+          showWarning('Cloud Storage Notice', `Booking saved, but ID scan upload to Dropbox failed: ${scanErr.message}`);
+        }
       }
       onClose();
     } catch (err) {

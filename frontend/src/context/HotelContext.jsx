@@ -807,18 +807,20 @@ export const HotelProvider = ({ children }) => {
   };
 
   const checkOutBooking = async (bookingId) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const checkedOut = await api.checkOutBooking(bookingId);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? checkedOut : b)));
+      return { success: true, booking: checkedOut };
     } catch (err) {
       console.error('Failed to check out booking:', err);
       showError(err.message || 'Failed to check out booking.');
+      return { success: false, message: err.message || 'Failed to check out booking.' };
     }
   };
 
   const earlyCheckOutBooking = async (bookingId, createHiddenSlot = true) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       const res = await api.earlyCheckOutBooking(bookingId, createHiddenSlot);
       if (res && res.updatedBooking) {
@@ -830,9 +832,11 @@ export const HotelProvider = ({ children }) => {
           return updatedList;
         });
       }
+      return { success: true, res };
     } catch (err) {
       console.error('Failed to process early check out:', err);
       showError(err.message || 'Failed to process early check out.');
+      return { success: false, message: err.message || 'Failed to process early check out.' };
     }
   };
 
@@ -851,12 +855,15 @@ export const HotelProvider = ({ children }) => {
   };
 
   const deleteBooking = async (id) => {
-    if (!checkRegisterOpen()) return;
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
     try {
       await api.deleteBooking(id);
       setBookings((prev) => prev.filter((b) => b.id !== id));
+      return { success: true };
     } catch (err) {
       console.error('Failed to delete booking:', err);
+      showError(err.message || 'Failed to delete booking.');
+      return { success: false, message: err.message || 'Failed to delete booking.' };
     }
   };
 

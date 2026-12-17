@@ -5,6 +5,7 @@ import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { MyPropertiesStrip } from './MyPropertiesStrip';
 import { localDateStr, formatCurrency, formatDate, exportToCSV } from '../utils/formatters';
 import { api } from '../services/api';
+import { showWarning } from '../utils/toast';
 import {
   PlusCircle,
   ShieldCheck,
@@ -65,16 +66,67 @@ export const Overview = () => {
   const [allPropBookings, setAllPropBookings] = useState([]);
 
   useEffect(() => {
+    if (selectedPropertyTab !== 'all' && activePropertyId && selectedPropertyTab !== activePropertyId) {
+      setSelectedPropertyTab(activePropertyId);
+    }
+  }, [activePropertyId, selectedPropertyTab]);
+
+  useEffect(() => {
     if ((isSuperAdmin || isAdmin) && selectedPropertyTab === 'all') {
+      let cancelled = false;
       setConsolidatedLoading(true);
       Promise.all([
         api.getAdminPropertiesSummary().catch(() => null),
         api.getConsolidatedFinancialLogs().catch(() => null)
       ]).then(([summaryData, logsData]) => {
+        if (cancelled) return;
         if (summaryData) setAdminSummary(summaryData);
-        if (logsData?.logs) setConsolidatedLogs(logsData.logs);
+        if (logsData) {
+          if (Array.isArray(logsData.logs)) {
+            setConsolidatedLogs(logsData.logs);
+          } else {
+            const billRows = (logsData.bills || []).map((b) => ({
+              keyId: `bill-${b.id}`,
+              id: b.id,
+              property_code: b.propertyCode || 'PR',
+              property_name: b.propertyName || 'Property',
+              date: b.date,
+              type: 'Folio Statement',
+              description: `Bill ${b.billNumber || b.id}: ${b.guestName || 'Guest'}${b.roomNo ? ` (Room ${b.roomNo})` : ''}`,
+              payment_channel: 'Receipt Issued',
+              amount: parseFloat(b.amount) || 0,
+            }));
+            const expenseRows = (logsData.expenses || []).map((e) => ({
+              keyId: `exp-${e.id}`,
+              id: e.id,
+              property_code: e.propertyCode || 'PR',
+              property_name: e.propertyName || 'Property',
+              date: e.date,
+              type: 'Petty Expense',
+              description: `[${e.category || 'Expense'}] ${e.description || 'Operational Expense'}`,
+              payment_channel: 'Cash Outflow',
+              amount: parseFloat(e.amount) || 0,
+            }));
+            const bookingRows = (logsData.bookingPayments || []).map((bk) => ({
+              keyId: `bk-${bk.id}`,
+              id: bk.id,
+              property_code: bk.propertyCode || 'PR',
+              property_name: bk.propertyName || 'Property',
+              date: bk.date,
+              type: 'Stay Revenue',
+              description: `Guest Stay: ${bk.guestName || 'Guest'}${bk.roomNo ? ` (Room ${bk.roomNo})` : ''} • #${bk.manualId || bk.id}`,
+              payment_channel: bk.paidVia || 'Cash',
+              amount: parseFloat(bk.amountPaid) || 0,
+            }));
+            const merged = [...bookingRows, ...expenseRows, ...billRows].sort((a, b) =>
+              String(b.date || '').slice(0, 10).localeCompare(String(a.date || '').slice(0, 10))
+            );
+            setConsolidatedLogs(merged);
+          }
+        }
         setConsolidatedLoading(false);
       });
+      return () => { cancelled = true; };
     }
   }, [selectedPropertyTab, isSuperAdmin, isAdmin, bookings]);
 
@@ -161,13 +213,22 @@ export const Overview = () => {
     return map;
   }, [roomsDetails]);
 
-  // Drafts are unconfirmed: they must not count as arrivals, stays or occupancy
-  const liveBookings = useMemo(() => bookings.filter(b => b.status !== 'Draft'), [bookings]);
+  // Drafts, Cancelled, and soft-hidden bookings must not count toward active stays, arrivals, or occupancy
+  const liveBookings = useMemo(
+    () => bookings.filter(b => !b.isHidden && !['Draft', 'Cancelled'].includes(b.status)),
+    [bookings]
+  );
+
+  // Active operational stays (excludes Archived no-shows as well)
+  const operationalBookings = useMemo(
+    () => liveBookings.filter(b => b.status !== 'Archived'),
+    [liveBookings]
+  );
 
   // Active in-house bookings
   const inHouseBookings = useMemo(() => {
-    return liveBookings.filter(b => b.status === 'In-House' || b.status === 'Checked-In');
-  }, [liveBookings]);
+    return operationalBookings.filter(b => b.status === 'In-House' || b.status === 'Checked-In');
+  }, [operationalBookings]);
 
   // Map each room to its active booking
   const roomBookingMap = useMemo(() => {
@@ -195,51 +256,55 @@ export const Overview = () => {
 
   // Fully Paid / Pre-paid rooms
   const fullyPaidPrepaidRoomsCount = useMemo(() => {
-    return liveBookings.filter(b => {
+    return operationalBookings.filter(b => {
       const isOnlinePrepaid = b.isPrepaid || b.bookingType === 'Online Pre-paid';
       const isPaidCashOrUPI = b.amountPaid > 0 && b.paidVia && b.paidVia !== 'Pending';
-      return (isOnlinePrepaid || isPaidCashOrUPI) && (b.status === 'In-House' || b.status === 'Upcoming');
+      return (isOnlinePrepaid || isPaidCashOrUPI) && (b.status === 'In-House' || b.status === 'Checked-In' || b.status === 'Upcoming');
     }).length;
-  }, [liveBookings]);
+  }, [operationalBookings]);
 
   // Confirmed upcoming
   const confirmedUpcomingCount = useMemo(() => {
-    return liveBookings.filter(b => {
+    return operationalBookings.filter(b => {
       return b.status === 'Upcoming' && (b.isPrepaid || b.bookingType === 'Online Pre-paid' || b.amountPaid > 0);
     }).length;
-  }, [liveBookings]);
+  }, [operationalBookings]);
 
   // Continue guest for tomorrow
   const continueGuestTomorrowCount = useMemo(() => {
     return inHouseBookings.filter(b => {
-      return b.checkOut && b.checkOut > tomorrowStr;
+      const outDay = String(b.checkOut || '').slice(0, 10);
+      return outDay && outDay > tomorrowStr;
     }).length;
   }, [inHouseBookings, tomorrowStr]);
 
   // Total walk-in rooms
   const totalWalkinRoomsCount = useMemo(() => {
-    return liveBookings.filter(b => {
+    return operationalBookings.filter(b => {
       return b.bookingType === 'Walk-in' || (!b.bookingType && b.paidVia === 'Cash');
     }).length;
-  }, [liveBookings]);
+  }, [operationalBookings]);
 
   // Today's Overview specific counts
   const checkInsTodayCount = useMemo(() => {
-    return liveBookings.filter(b => b.checkIn === todayStr).length;
-  }, [liveBookings, todayStr]);
+    return operationalBookings.filter(b => String(b.checkIn || '').slice(0, 10) === todayStr).length;
+  }, [operationalBookings, todayStr]);
 
   const checkOutsTodayCount = useMemo(() => {
-    return liveBookings.filter(b => b.checkOut === todayStr).length;
-  }, [liveBookings, todayStr]);
+    return operationalBookings.filter(b => String(b.checkOut || '').slice(0, 10) === todayStr).length;
+  }, [operationalBookings, todayStr]);
 
   const overdueCheckOutsCount = useMemo(() => {
-    return inHouseBookings.filter(b => b.checkOut && b.checkOut < todayStr).length;
+    return inHouseBookings.filter(b => {
+      const outDay = String(b.checkOut || '').slice(0, 10);
+      return outDay && outDay < todayStr;
+    }).length;
   }, [inHouseBookings, todayStr]);
 
   // --- 7-DAY OCCUPANCY TREND DATA ---
   const occupancy7Days = useMemo(() => {
     const list = [];
-    const totalCap = sellableInventory || 19;
+    const totalCap = sellableInventory || 1;
     const baseDate = new Date(todayStr + 'T00:00:00');
     for (let i = 6; i >= 0; i--) {
       const d = new Date(baseDate);
@@ -247,8 +312,11 @@ export const Overview = () => {
       const dStr = localDateStr(d);
       const label = `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
 
-      const occ = liveBookings.filter(b => {
-        return b.checkIn && b.checkOut && dStr >= b.checkIn && dStr <= b.checkOut;
+      const occ = operationalBookings.filter(b => {
+        const inD = String(b.checkIn || '').slice(0, 10);
+        const outD = String(b.checkOut || '').slice(0, 10);
+        if (!inD || !outD) return false;
+        return dStr >= inD && (dStr < outD || (inD === outD && dStr === inD));
       }).length;
 
       const boundedOcc = Math.min(occ, totalCap);
@@ -265,7 +333,7 @@ export const Overview = () => {
       });
     }
     return list;
-  }, [liveBookings, sellableInventory, todayStr]);
+  }, [operationalBookings, sellableInventory, todayStr]);
 
   // Donut percentages
   const availablePct = Math.round((availableRoomsCount / Math.max(1, totalRoomsCount)) * 100);
@@ -310,19 +378,23 @@ export const Overview = () => {
 
   // --- RECENT GUEST STAYS ---
   const recentStays = useMemo(() => {
-    return [...bookings]
+    return [...liveBookings]
       .sort((a, b) => new Date(b.createdAt || b.checkIn || 0) - new Date(a.createdAt || a.checkIn || 0))
       .slice(0, 5);
-  }, [bookings]);
+  }, [liveBookings]);
 
   // Open Edit Room Modal
   const handleOpenEditRoom = (roomNum) => {
     if (isManager) return; // View-only for managers
+    if (!isRegisterOpen) {
+      showWarning('Shift Register Closed', 'Please open shift register to edit room inventory.');
+      return;
+    }
     const rd = roomDetailsMap[roomNum];
     setEditingRoom(roomNum);
     setNewRoomNumber(roomNum);
     setIsStaffRoom(Boolean(rd?.isStaffRoom));
-    setRoomType(rd?.roomType || 'Standard');
+    setRoomType(rd?.roomType || 'Standard Room');
     setEditError('');
   };
 
@@ -501,9 +573,13 @@ export const Overview = () => {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px' }}>
-              {summaryProps.map(p => (
+              {summaryProps.map(p => {
+                const fid = p.firm_id || p.firmId;
+                const matchedProp = propertiesList.find(pr => pr.firmId === fid);
+                const mgrLabel = p.manager_name || p.name || matchedProp?.assignedManagerName || matchedProp?.name || 'Front Desk Managed';
+                return (
                 <div
-                  key={p.firm_id || p.firmId}
+                  key={fid}
                   style={{
                     background: '#f8fafc',
                     border: '1px solid #e2e8f0',
@@ -533,7 +609,7 @@ export const Overview = () => {
                           {p.firm_name || p.firmName}
                         </h4>
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          Manager: {p.manager_name || 'Front Desk Managed'}
+                          Manager: {mgrLabel}
                         </div>
                       </div>
 
@@ -565,7 +641,6 @@ export const Overview = () => {
                     type="button"
                     className="btn-main"
                     onClick={() => {
-                      const fid = p.firm_id || p.firmId;
                       setSelectedPropertyTab(fid);
                       if (switchProperty) switchProperty(fid);
                     }}
@@ -574,7 +649,8 @@ export const Overview = () => {
                     Manage This Property &rarr;
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -691,7 +767,7 @@ export const Overview = () => {
                       {filtered.map(l => {
                         const isExpense = l.type === 'Petty Expense';
                         return (
-                          <tr key={l.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <tr key={l.keyId || `${l.type}-${l.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
                             <td style={{ padding: '10px 12px' }}>
                               <span style={{
                                 padding: '2px 6px',
@@ -900,6 +976,12 @@ export const Overview = () => {
                 </div>
 
                 {/* Clean SVG Mixed Chart */}
+                {(() => {
+                  const chartMax = Math.max(4, sellableInventory || 20);
+                  const tickHigh = chartMax;
+                  const tickMid = Math.round(chartMax * 0.67);
+                  const tickLow = Math.round(chartMax * 0.33);
+                  return (
                 <div className="chart-svg-container">
                   <svg viewBox="0 0 460 160" width="100%" height="100%">
                     {/* Horizontal Gridlines */}
@@ -909,17 +991,16 @@ export const Overview = () => {
                     <line x1="30" y1="135" x2="440" y2="135" stroke="#e2e8f0" strokeWidth="1" />
 
                     {/* Y-axis Labels */}
-                    <text x="24" y="24" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">20</text>
-                    <text x="24" y="64" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">15</text>
-                    <text x="24" y="104" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">10</text>
+                    <text x="24" y="24" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">{tickHigh}</text>
+                    <text x="24" y="64" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">{tickMid}</text>
+                    <text x="24" y="104" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">{tickLow}</text>
                     <text x="24" y="138" textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui">0</text>
 
                     {/* Bars for 7 Days */}
                     {occupancy7Days.map((d, i) => {
                       const x = 52 + i * 56;
-                      const maxVal = 20;
-                      const occHeight = Math.max(4, (d.occupied / maxVal) * 110);
-                      const availHeight = Math.max(4, (d.available / maxVal) * 110);
+                      const occHeight = d.occupied > 0 ? Math.max(4, Math.min(115, (d.occupied / chartMax) * 110)) : 2;
+                      const availHeight = d.available > 0 ? Math.max(4, Math.min(115, (d.available / chartMax) * 110)) : 2;
                       const occY = 135 - occHeight;
                       const availY = 135 - availHeight;
 
@@ -967,7 +1048,7 @@ export const Overview = () => {
                       strokeWidth="2"
                       points={occupancy7Days.map((d, i) => {
                         const x = 52 + i * 56;
-                        const y = 135 - Math.max(6, (d.occupied / 20) * 110);
+                        const y = 135 - (d.occupied > 0 ? Math.max(6, Math.min(115, (d.occupied / chartMax) * 110)) : 3);
                         return `${x},${y}`;
                       }).join(' ')}
                     />
@@ -975,7 +1056,7 @@ export const Overview = () => {
                     {/* Trend dots */}
                     {occupancy7Days.map((d, i) => {
                       const x = 52 + i * 56;
-                      const y = 135 - Math.max(6, (d.occupied / 20) * 110);
+                      const y = 135 - (d.occupied > 0 ? Math.max(6, Math.min(115, (d.occupied / chartMax) * 110)) : 3);
                       return (
                         <circle
                           key={i}
@@ -990,6 +1071,8 @@ export const Overview = () => {
                     })}
                   </svg>
                 </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1417,11 +1500,16 @@ export const Overview = () => {
                       value={roomType}
                       onChange={e => setRoomType(e.target.value)}
                     >
-                      <option value="Standard">Standard Suite</option>
-                      <option value="Deluxe">Deluxe Room</option>
-                      <option value="Suite">Executive Suite</option>
-                      <option value="Villa">Villa / Cottage</option>
-                      <option value="Dorm">Dormitory</option>
+                      <option value="Standard Room">Standard Room</option>
+                      <option value="Deluxe Suite">Deluxe Suite</option>
+                      <option value="Executive Room">Executive Room</option>
+                      <option value="Family Villa">Family Villa</option>
+                      <option value="Dormitory">Dormitory</option>
+                      <option value="Standard">Standard Suite (Legacy)</option>
+                      <option value="Deluxe">Deluxe Room (Legacy)</option>
+                      <option value="Suite">Executive Suite (Legacy)</option>
+                      <option value="Villa">Villa / Cottage (Legacy)</option>
+                      <option value="Dorm">Dormitory (Legacy)</option>
                     </select>
                   </div>
 

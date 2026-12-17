@@ -19,7 +19,7 @@ import {
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
 import { ConfidentialBookingsTable } from './ConfidentialBookingsTable';
-import { showWarning } from '../utils/toast';
+import { showWarning, showSuccess } from '../utils/toast';
 
 // Settlement channel -> payment option stored on the booking (matches the breakdown categories)
 const SETTLE_PAYMENT_OPTION = {
@@ -51,6 +51,7 @@ export const Bookings = () => {
   // "All Properties" view: read-only list of every property's bookings (admin accounts only)
   const [viewAll, setViewAll] = useState(false);
   const [allPropBookings, setAllPropBookings] = useState([]);
+  const [viewAllLoading, setViewAllLoading] = useState(false);
   const [activeTab, setActiveTab] = useState(() => {
     // Set when a booking was just saved; used once, then the page starts on In-House as usual
     const start = sessionStorage.getItem('bookingsStartTab');
@@ -81,11 +82,13 @@ export const Bookings = () => {
   useEffect(() => {
     if (!viewAll) return;
     let cancelled = false;
+    setViewAllLoading(true);
     api.getAllPropertyBookings()
       .then((data) => { if (!cancelled) setAllPropBookings(Array.isArray(data) ? data : []); })
-      .catch(() => { if (!cancelled) setAllPropBookings([]); });
+      .catch(() => { if (!cancelled) setAllPropBookings([]); })
+      .finally(() => { if (!cancelled) setViewAllLoading(false); });
     return () => { cancelled = true; };
-  }, [viewAll]);
+  }, [viewAll, bookings]);
 
   const sourceBookings = viewAll ? allPropBookings : bookings;
 
@@ -108,6 +111,9 @@ export const Bookings = () => {
   const archivedStays = bookingsWithAutoStatus.filter(
     b => !b.isHidden && (b.computedStatus === 'Archived' || b.status === 'Archived')
   );
+  const cancelledStays = bookingsWithAutoStatus.filter(
+    b => !b.isHidden && (b.computedStatus === 'Cancelled' || b.status === 'Cancelled')
+  );
   const draftStays = bookingsWithAutoStatus.filter(
     b => !b.isHidden && b.computedStatus === 'Draft'
   );
@@ -125,16 +131,19 @@ export const Bookings = () => {
     openNewBookingModal(booking);
   };
 
-  const handleDelete = (id, name) => {
+  const handleDelete = async (id, name) => {
     if (confirmDouble(
       `Are you sure you want to delete stay record for ${name}?`,
       `PERMANENT DELETION: Delete booking record ${id}? This cannot be undone.`
     )) {
-      deleteBooking(id);
+      const res = await deleteBooking(id);
+      if (res?.success) {
+        showSuccess('Booking Deleted', `Stay record ${id} removed.`);
+      }
     }
   };
 
-  const handleCheckoutClick = (booking) => {
+  const handleCheckoutClick = async (booking) => {
     if (!isRegisterOpen) {
       showWarning('Shift Register Closed', 'Please open shift register to perform check-out.');
       return;
@@ -159,14 +168,17 @@ export const Bookings = () => {
     }
 
     const today = localDateStr();
-    if (booking.checkOut && booking.checkOut > today) {
+    if (booking.checkOut && String(booking.checkOut).slice(0, 10) > today) {
       setEarlyCheckoutBooking(booking);
     } else {
       if (confirmDouble(
         `Check out guest "${booking.guestName}" from Room ${booking.room}?`,
         `CONFIRM CHECK-OUT: Are you sure you want to complete check-out for Room ${booking.room}?`
       )) {
-        checkOutBooking(booking.id);
+        const res = await checkOutBooking(booking.id);
+        if (res?.success) {
+          showSuccess('Checked Out', `${booking.guestName} checked out from Room ${booking.room}.`);
+        }
       }
     }
   };
@@ -183,22 +195,30 @@ export const Bookings = () => {
     setSettleError('');
 
     try {
+      const settled = settleCheckoutBooking;
       // Update booking to fully paid
-      await updateBooking(settleCheckoutBooking.id, {
-        ...settleCheckoutBooking,
-        amountPaid: settleCheckoutBooking.total,
-        balanceDue: 0,
+      await updateBooking(settled.id, {
+        amountPaid: settled.total,
         // The balance is recorded under the channel it was collected through, so the breakdown counts it there
         paymentOption: SETTLE_PAYMENT_OPTION[settleChannel] || 'Cash',
         paidVia: settleChannel,
         paymentStatus: null, // let the backend recalculate from the amounts
-        txnId: settleTxnId.trim() || settleCheckoutBooking.txnId || null
+        txnId: settleTxnId.trim() || settled.txnId || null
       });
 
       setSettleLoading(false);
-      const bId = settleCheckoutBooking.id;
       setSettleCheckoutBooking(null);
-      checkOutBooking(bId);
+
+      // Route to Early Check-Out if scheduled check-out date is still in the future
+      const outDate = settled.checkOut ? String(settled.checkOut).slice(0, 10) : '';
+      if (outDate && outDate > todayStr) {
+        setEarlyCheckoutBooking({ ...settled, amountPaid: settled.total, paidVia: settleChannel });
+      } else {
+        const res = await checkOutBooking(settled.id);
+        if (res?.success) {
+          showSuccess('Settled & Checked Out', `Collected balance and checked out ${settled.guestName}.`);
+        }
+      }
     } catch (err) {
       setSettleLoading(false);
       setSettleError(err.message || 'Failed to settle payment.');
@@ -217,7 +237,7 @@ export const Bookings = () => {
   const filterBySearch = (list) => {
     if (!searchTerm.trim()) return list;
     const term = searchTerm.toLowerCase();
-    const propCode = (activeCode || '').toLowerCase();
+    const singlePropCode = !viewAll ? (activeCode || '').toLowerCase() : '';
     return list.filter(b =>
       (b.guestName && b.guestName.toLowerCase().includes(term)) ||
       (b.phone && b.phone.toLowerCase().includes(term)) ||
@@ -225,7 +245,9 @@ export const Bookings = () => {
       (b.id && b.id.toLowerCase().includes(term)) ||
       (b.manualId && b.manualId.toLowerCase().includes(term)) ||
       (b.room && String(b.room).toLowerCase().includes(term)) ||
-      (propCode && propCode.includes(term))
+      (viewAll && b.propertyCode && b.propertyCode.toLowerCase().includes(term)) ||
+      (viewAll && b.propertyName && b.propertyName.toLowerCase().includes(term)) ||
+      (singlePropCode && singlePropCode.includes(term))
     );
   };
 
@@ -346,7 +368,7 @@ export const Bookings = () => {
                 {/* Middle Info: Duration & Room Suite */}
                 <div style={{ flex: '1.2', minWidth: '220px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'nowrap' }}>
-                    {activeCode && (
+                    {!viewAll && activeCode && (
                       <span style={{
                         background: '#f1f5f9',
                         color: '#334155',
@@ -362,7 +384,7 @@ export const Bookings = () => {
                       </span>
                     )}
                     {(() => {
-                      const isRoomInInventory = b.room && roomsList && roomsList.includes(b.room);
+                      const isRoomInInventory = viewAll ? Boolean(b.room) : (b.room && roomsList && roomsList.includes(b.room));
                       if (isRoomInInventory) {
                         return (
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' }}>
@@ -370,7 +392,7 @@ export const Bookings = () => {
                               <BedDouble size={13} /> Room {b.room}
                             </span>
                             {/* Room cannot be changed after checkin; only before arrival */}
-                            {isUpcoming && (
+                            {isUpcoming && !viewAll && (
                               <button
                                 className="btn-change-room"
                                 onClick={() => setAllottingBooking(b)}
@@ -387,7 +409,7 @@ export const Bookings = () => {
                             <span className="badge-room-invalid" title="This room does not exist in property inventory">
                               <AlertCircle size={12} /> Invalid ({b.room})
                             </span>
-                            {isUpcoming && (
+                            {isUpcoming && !viewAll && (
                               <button
                                 className="btn-change-room"
                                 onClick={() => setAllottingBooking(b)}
@@ -414,39 +436,42 @@ export const Bookings = () => {
                 </div>
 
                 {/* Amount & Payment Info */}
+                {(() => {
+                  const totalAmt = parseFloat(b.totalAmount) || 0;
+                  const paidAmt = parseFloat(b.amountPaid) || 0;
+                  const dueAmt = Math.max(0, totalAmt - paidAmt);
+                  const isPartial = totalAmt > 0 && paidAmt > 0 && paidAmt < totalAmt;
+                  const isUnpaid = !isPartial && (
+                    b.paymentStatus === 'Unpaid' ||
+                    b.paidVia === 'Pending' ||
+                    (paidAmt === 0 && !b.isPrepaid && b.bookingType !== 'Online Pre-paid')
+                  );
+                  return (
                 <div style={{ minWidth: '135px', whiteSpace: 'nowrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                     <span style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }} className="mono">
                       {formatCurrency(b.amountPaid)}
                     </span>
-                    {(() => {
-                      const isFullyPaid = b.paymentStatus === 'Fully Paid' || b.isPrepaid || b.bookingType === 'Online Pre-paid' || (b.amountPaid > 0 && b.paidVia !== 'Pending' && (!b.totalAmount || b.amountPaid >= b.totalAmount));
-                      const isUnpaid = b.paymentStatus === 'Unpaid' || b.paidVia === 'Pending' || b.amountPaid === 0;
-                      if (isFullyPaid) {
-                        return (
-                          <span className="badge-pay-status fully-paid" title="100% Fully Paid">
-                            <CheckCircle2 size={10} /> Fully Paid
-                          </span>
-                        );
-                      }
-                      if (isUnpaid) {
-                        return (
-                          <span className="badge-pay-status unpaid" title="Payment Pending / Unpaid">
-                            <AlertCircle size={10} /> Unpaid
-                          </span>
-                        );
-                      }
-                      return (
-                        <span className="badge-pay-status partial" title="Advance Paid, Balance Pending">
-                          <Clock size={10} /> Partial
-                        </span>
-                      );
-                    })()}
+                    {isPartial ? (
+                      <span className="badge-pay-status partial" title="Advance Paid, Balance Pending">
+                        <Clock size={10} /> Partial
+                      </span>
+                    ) : isUnpaid ? (
+                      <span className="badge-pay-status unpaid" title="Payment Pending / Unpaid">
+                        <AlertCircle size={10} /> Unpaid
+                      </span>
+                    ) : (
+                      <span className="badge-pay-status fully-paid" title="100% Fully Paid">
+                        <CheckCircle2 size={10} /> Fully Paid
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px', fontWeight: 600 }}>
-                    Paid via {b.paidVia || 'Cash'}
+                    {isPartial ? `Due: ${formatCurrency(dueAmt)} • ${b.paidVia || 'Cash'}` : `Paid via ${b.paidVia || 'Cash'}`}
                   </div>
                 </div>
+                  );
+                })()}
 
                 {/* Status Badge */}
                 <div style={{ minWidth: '95px', whiteSpace: 'nowrap' }}>
@@ -463,6 +488,11 @@ export const Bookings = () => {
                   {isCompleted && (
                     <span className="status-pill completed">
                       <LogOut size={11} /> COMPLETED
+                    </span>
+                  )}
+                  {b.computedStatus === 'Cancelled' && (
+                    <span className="status-pill" style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                      <X size={11} /> CANCELLED
                     </span>
                   )}
                 </div>
@@ -705,6 +735,16 @@ export const Bookings = () => {
             <Clock size={15} /> Archived
             <span className="tab-badge-count" style={{ background: '#f1f5f9', color: '#475569' }}>{archivedStays.length}</span>
           </button>
+          {cancelledStays.length > 0 && (
+            <button
+              className={`booking-tab-btn ${activeTab === 'cancelled' ? 'active' : ''}`}
+              onClick={() => setActiveTab('cancelled')}
+              style={{ color: '#b91c1c' }}
+            >
+              <X size={15} /> Cancelled
+              <span className="tab-badge-count" style={{ background: '#fee2e2', color: '#b91c1c' }}>{cancelledStays.length}</span>
+            </button>
+          )}
           {currentUser?.canViewConfidential && (
             <button
               className={`booking-tab-btn ${activeTab === 'confidential' ? 'active' : ''}`}
@@ -714,7 +754,7 @@ export const Bookings = () => {
               <EyeOff size={15} /> Confidential Bookings
             </button>
           )}
-          {hiddenCount > 0 && currentUser?.role === 'Overall Admin' && (
+          {hiddenCount > 0 && isSuperAdmin && (
             <button
               className={`booking-tab-btn ${activeTab === 'hidden' ? 'active' : ''}`}
               onClick={() => setActiveTab('hidden')}
@@ -764,10 +804,14 @@ export const Bookings = () => {
             <option value="upcoming">Upcoming Reservations ({upcomingCount})</option>
             <option value="drafts">Drafts ({draftCount})</option>
             <option value="completed">Completed History ({completedCount})</option>
+            <option value="archived">Archived ({archivedStays.length})</option>
+            {cancelledStays.length > 0 && (
+              <option value="cancelled">Cancelled ({cancelledStays.length})</option>
+            )}
             {currentUser?.canViewConfidential && (
               <option value="confidential">Confidential Bookings</option>
             )}
-            {hiddenCount > 0 && currentUser?.role === 'Overall Admin' && (
+            {hiddenCount > 0 && isSuperAdmin && (
               <option value="hidden">Hidden Bookings ({hiddenCount})</option>
             )}
             <option value="all">All Bookings ({allCount})</option>
@@ -777,7 +821,11 @@ export const Bookings = () => {
 
       {/* Grouped Bookings Content */}
       <div className="card-container" style={{ padding: '20px', background: 'transparent', boxShadow: 'none', border: 'none' }}>
-        {sourceBookings.length === 0 ? (
+        {viewAll && viewAllLoading && sourceBookings.length === 0 ? (
+          <div className="card-container" style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--text-secondary)', fontSize: '14px' }}>
+            Loading bookings across all properties...
+          </div>
+        ) : sourceBookings.length === 0 ? (
           <div className="card-container" style={{ textAlign: 'center', padding: '48px 24px' }}>
             <BedDouble size={44} color="#94a3b8" style={{ marginBottom: '12px' }} />
             <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-main)' }}>No Stay Records Registered Yet</h3>
@@ -818,7 +866,8 @@ export const Bookings = () => {
               </div>
             )}
             {(activeTab === 'all' || activeTab === 'archived') && renderBookingGroup('Archived / Delayed Check-in Stays (Past Buffer)', archivedStays)}
-            {(activeTab === 'all' || activeTab === 'hidden') && currentUser?.role === 'Overall Admin' && renderBookingGroup('Hidden Bookings / Early Released Slots', hiddenBookings)}
+            {(activeTab === 'all' || activeTab === 'cancelled') && renderBookingGroup('Cancelled Stays', cancelledStays)}
+            {(activeTab === 'all' || activeTab === 'hidden') && isSuperAdmin && renderBookingGroup('Hidden Bookings / Early Released Slots', hiddenBookings)}
           </>
         )}
       </div>
@@ -836,9 +885,12 @@ export const Bookings = () => {
           isOpen={Boolean(earlyCheckoutBooking)}
           booking={earlyCheckoutBooking}
           onClose={() => setEarlyCheckoutBooking(null)}
-          onConfirm={(bookingId, createHiddenSlot) => {
-            earlyCheckOutBooking(bookingId, createHiddenSlot);
+          onConfirm={async (bookingId, createHiddenSlot) => {
+            const res = await earlyCheckOutBooking(bookingId, createHiddenSlot);
             setEarlyCheckoutBooking(null);
+            if (res?.success) {
+              showSuccess('Early Check-Out Completed', createHiddenSlot ? 'Checked out and released remaining dates as hidden slot.' : 'Checked out guest early.');
+            }
           }}
         />
       )}

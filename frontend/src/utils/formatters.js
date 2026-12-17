@@ -96,8 +96,9 @@ export const localDateStr = (date = new Date()) => {
 // statusSetAt: when the booking became Upcoming (confirmation time). Only bookings confirmed before today
 // can be archived as no-shows, so a booking confirmed today stays Upcoming even after the check-in deadline.
 export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, bufferMinutes = 120, statusSetAt = null) => {
+  if (currentStatus === 'Cancelled') return 'Cancelled';
   if (currentStatus === 'Archived') return 'Archived';
-  if (currentStatus === 'Completed') return 'Completed';
+  if (currentStatus === 'Completed' || currentStatus === 'Checked-Out') return 'Completed';
   if (currentStatus === 'Draft') return 'Draft';
 
   const now = new Date();
@@ -114,7 +115,7 @@ export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, buffer
     return 'Completed';
   }
 
-  if (currentStatus === 'In-House') return 'In-House';
+  if (currentStatus === 'In-House' || currentStatus === 'Checked-In') return 'In-House';
 
   // Check-in buffer check: if stay was scheduled for past date and guest never checked in
   if (inDate && inDate < todayStr && currentStatus !== 'In-House' && confirmedBeforeToday) {
