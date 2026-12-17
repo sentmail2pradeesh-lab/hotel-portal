@@ -28,6 +28,7 @@ export const TopHeader = () => {
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(1);
   const [hasDismissedNotifications, setHasDismissedNotifications] = useState(false);
 
   const notificationRef = useRef(null);

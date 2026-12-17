@@ -494,26 +494,6 @@ export const HotelProvider = ({ children }) => {
         setPropertiesList((prev) =>
           prev.map((p) => (p.firmId === updatedProp.firmId ? { ...p, ...updatedProp } : p))
         );
-        // If the updated property is the currently active one, update currentUser state as well
-        if (activePropertyId === updatedProp.firmId) {
-          setCurrentUser((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              firmName: updatedProp.firmName,
-              propertyCode: updatedProp.propertyCode,
-              ownerName: updatedProp.ownerName,
-              ownerPhone: updatedProp.ownerPhone,
-              tnebNumber: updatedProp.tnebNumber,
-              address: updatedProp.address,
-              phone: updatedProp.phone,
-              email: updatedProp.email,
-              firmLogo: updatedProp.firmLogo,
-              name: updatedProp.name,
-              initials: updatedProp.initials
-            };
-          });
-        }
         return { success: true, property: updatedProp };
       }
       return { success: false, message: 'Failed to update property.' };
@@ -537,7 +517,7 @@ export const HotelProvider = ({ children }) => {
         if (remainingProps.length > 0) {
           switchProperty(remainingProps[0].firmId);
         } else {
-          setActivePropertyId('');
+          setActivePropertyIdState('');
           localStorage.removeItem('frontdesk_active_firm_id');
         }
       }
