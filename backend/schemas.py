@@ -220,6 +220,7 @@ class BulkImportBookingItem(BaseModel):
     bookingType: Optional[str] = "OTA"
     isPrepaid: Optional[bool] = False
     isGuaranteed: Optional[bool] = False
+    remainingAmount: Optional[float] = None
 
 class BulkImportRequest(BaseModel):
     bookings: List[BulkImportBookingItem]
@@ -259,6 +260,22 @@ class ExpenseResponse(ExpenseBase):
     createdAt: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
+class ExpenseBulkImportItem(BaseModel):
+    refId: Optional[str] = None
+    date: str
+    category: Optional[str] = "Miscellaneous"
+    description: Optional[str] = ""
+    amount: float = 0.0
+
+class ExpenseBulkImportRequest(BaseModel):
+    expenses: List[ExpenseBulkImportItem]
+
+class ExpenseBulkImportResponse(BaseModel):
+    success: bool
+    importedCount: int
+    skippedDuplicatesCount: int
+    importedExpenses: List[ExpenseResponse]
+
 class AddOnItem(BaseModel):
     id: str
     name: str
@@ -294,6 +311,27 @@ class BillUpdate(BaseModel):
 class BillResponse(BillBase):
     id: str
     model_config = ConfigDict(from_attributes=True)
+
+class BillBulkImportItem(BaseModel):
+    billNumber: Optional[str] = None
+    bookingId: Optional[str] = None
+    propertyName: Optional[str] = None
+    folioType: Optional[str] = "Folio A (Master / Room Tariff)"
+    guestName: str
+    roomNo: Optional[str] = "N/A"
+    roomCharge: Optional[float] = 0.0
+    addOns: Optional[List[Any]] = []
+    total: Optional[float] = 0.0
+    date: str
+
+class BillBulkImportRequest(BaseModel):
+    bills: List[BillBulkImportItem]
+
+class BillBulkImportResponse(BaseModel):
+    success: bool
+    importedCount: int
+    skippedDuplicatesCount: int
+    importedBills: List[BillResponse]
 
 class RoomCreate(BaseModel):
     roomNumber: str

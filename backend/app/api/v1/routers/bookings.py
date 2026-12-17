@@ -336,7 +336,19 @@ def bulk_import_bookings(
             out_date = in_date
 
         if item.status:
-            stay_status = item.status[:64]
+            raw_status = item.status.strip().lower()
+            if raw_status in ["checked in", "checked-in", "in-house", "in house"]:
+                stay_status = "In-House"
+            elif raw_status in ["checked out", "checked-out", "completed"]:
+                stay_status = "Completed"
+            elif raw_status in ["cancelled", "canceled"]:
+                stay_status = "Cancelled"
+            elif raw_status in ["no show", "no-show", "noshow", "archived"]:
+                stay_status = "Archived"
+            elif raw_status in ["confirmed", "upcoming", "booked", "reserved"]:
+                stay_status = "Upcoming"
+            else:
+                stay_status = item.status.strip()[:64]
         else:
             if out_date < today_str:
                 stay_status = "Completed"
@@ -359,15 +371,22 @@ def bulk_import_bookings(
         paid_via_lower = raw_paid_via.lower()
         is_pay_at_hotel = any(k in paid_via_lower for k in ["pay at hotel", "pending", "unpaid", "collect at hotel"])
 
-        amt_paid = float(item.amountPaid or 0.0)
-        tot_amt = float(item.totalAmount or amt_paid or 0.0)
-        if is_pay_at_hotel and not item.isPrepaid and (item.amountPaid or 0.0) == 0:
+        tot_amt = float(item.totalAmount or item.amountPaid or 0.0)
+        if item.remainingAmount is not None and tot_amt > 0:
+            rem_amt = max(0.0, float(item.remainingAmount or 0.0))
+            amt_paid = max(0.0, tot_amt - rem_amt)
+        else:
+            amt_paid = float(item.amountPaid or 0.0)
+
+        if is_pay_at_hotel and not item.isPrepaid and amt_paid == 0:
             effective_paid_via = "Pending"
             amt_paid = 0.0
-        elif is_pay_at_hotel and raw_paid_via.lower() in ["pay at hotel", "pending", "unpaid"] and not item.isPrepaid:
+        elif is_pay_at_hotel and raw_paid_via.lower() in ["pay at hotel", "pending", "unpaid"] and not item.isPrepaid and item.remainingAmount is None:
             effective_paid_via = "Pending"
             if tot_amt > 0 and item.amountPaid:
                 amt_paid = 0.0
+        elif amt_paid <= 0 and tot_amt > 0 and not item.isPrepaid:
+            effective_paid_via = "Pending"
         else:
             effective_paid_via = (raw_paid_via or "Online Pre-paid")[:50]
 

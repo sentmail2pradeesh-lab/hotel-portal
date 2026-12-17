@@ -1020,6 +1020,198 @@ def test_sse_broadcast_sync_from_worker_thread():
     asyncio.run(run_scenario())
 
 
+def _build_bordered_pdf(tables):
+    """Build a minimal valid PDF containing bordered vector tables for pdfplumber tests."""
+    cmds = ["0.5 w"]
+    for table in tables:
+        col_widths = table["col_widths"]
+        rows = table["rows"]
+        start_x = table["x"]
+        top_y = table["y"]
+        row_h = table.get("row_h", 22)
+        total_w = sum(col_widths)
+        total_h = row_h * len(rows)
+
+        # Horizontal grid lines
+        for r_idx in range(len(rows) + 1):
+            yy = top_y - r_idx * row_h
+            cmds.append(f"{start_x} {yy} m {start_x + total_w} {yy} l S")
+
+        # Vertical grid lines
+        xx = start_x
+        cmds.append(f"{xx} {top_y} m {xx} {top_y - total_h} l S")
+        for w in col_widths:
+            xx += w
+            cmds.append(f"{xx} {top_y} m {xx} {top_y - total_h} l S")
+
+        # Cell text (supports multi-line headers separated by \n)
+        for r_idx, row in enumerate(rows):
+            cx = start_x
+            cell_top = top_y - r_idx * row_h
+            for c_idx, cell_val in enumerate(row):
+                lines = str(cell_val).split("\n")
+                for l_idx, line_txt in enumerate(lines):
+                    esc = line_txt.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                    ty = cell_top - 9 - l_idx * 9
+                    tx = cx + 3
+                    cmds.append(f"BT /F1 7 Tf {tx} {ty} Td ({esc}) Tj ET")
+                cx += col_widths[c_idx]
+
+    stream_bytes = "\n".join(cmds).encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
+        b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        f"5 0 obj << /Length {len(stream_bytes)} >> stream\n".encode("latin-1") + stream_bytes + b"\nendstream\nendobj\n",
+    ]
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj in objs:
+        offsets.append(len(pdf))
+        pdf.extend(obj)
+    xref_pos = len(pdf)
+    pdf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets:
+        pdf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    pdf.extend(f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1"))
+    return bytes(pdf)
+
+
+def test_pdf_parse_and_bulk_import_all_models(client):
+    """PDF parser extracts exact OYO columns without shifts, and Reports bulk-import works for Bookings, Bills, Expenses with Ref IDs."""
+    admin_login = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = admin_login.json()["token"]
+    prop_res = client.post("/api/properties", json={"firmName": "PDF Import Hotel", "propertyCode": "PDF1"}, headers={"Authorization": f"Bearer {token}"})
+    assert prop_res.status_code == 200
+    firm_id = prop_res.json()["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    oyo_pdf_bytes = _build_bordered_pdf([
+        {
+            "x": 20, "y": 540, "row_h": 20,
+            "col_widths": [150, 150, 150],
+            "rows": [
+                ["Bookings", "Sleepers", "Revenue"],
+                ["2", "3", "2024.00"],
+            ],
+        },
+        {
+            "x": 15, "y": 470, "row_h": 24,
+            "col_widths": [55, 70, 55, 55, 55, 60, 45, 50, 55, 50, 55, 60, 75],
+            "rows": [
+                [
+                    "Booking ID", "Guest Name", "Booking Status", "Arrival", "Departure",
+                    "Booking Source", "Room Nights", "Room Rate", "Room Revenue",
+                    "Other Bills", "Total Amount", "Remaining\nAmount", "Cancellation/ No\nShow Value"
+                ],
+                ["GSZH2701", "Arun", "Checked In", "2026-12-17", "2026-12-18", "IOS App", "1", "932.00", "932.00", "113.00", "1045.00", "0.00", "0.00"],
+                ["CQK24158", "Surendra Kumar", "Checked In", "2026-12-17", "2026-12-18", "Walk In", "1", "939.00", "939.00", "40.00", "979.00", "955.00", "0.00"],
+                ["Total", "", "", "", "", "", "", "1871.00", "1871.00", "153.00", "2024.00", "955.00", "0.00"],
+            ],
+        },
+    ])
+
+    parse_res = client.post(
+        "/api/import/parse-pdf",
+        files={"file": ("oyo_report.pdf", oyo_pdf_bytes, "application/pdf")},
+        headers=headers
+    )
+    assert parse_res.status_code == 200, parse_res.text
+    parsed = parse_res.json()
+    assert parsed["headers"] == [
+        "Booking ID", "Guest Name", "Booking Status", "Arrival", "Departure",
+        "Booking Source", "Room Nights", "Room Rate", "Room Revenue",
+        "Other Bills", "Total Amount", "Remaining Amount", "Cancellation/ No Show Value"
+    ]
+    assert parsed["rowCount"] == 2
+    assert parsed["rows"][0]["Booking ID"] == "GSZH2701"
+    assert parsed["rows"][1]["Guest Name"] == "Surendra Kumar"
+    assert parsed["rows"][1]["Remaining Amount"] == "955.00"
+
+    # Import parsed OYO rows with totalAmount & remainingAmount preserving ASZ ID + manualId Ref ID
+    bk_import = client.post("/api/bookings/bulk-import", json={
+        "bookings": [
+            {
+                "manualId": "GSZH2701",
+                "guestName": "Arun",
+                "checkIn": "2026-12-17",
+                "checkOut": "2026-12-18",
+                "status": "Checked In",
+                "totalAmount": 1045.0,
+                "remainingAmount": 0.0,
+                "bookingType": "IOS App"
+            },
+            {
+                "manualId": "CQK24158",
+                "guestName": "Surendra Kumar",
+                "checkIn": "2026-12-17",
+                "checkOut": "2026-12-18",
+                "status": "Checked In",
+                "totalAmount": 979.0,
+                "remainingAmount": 955.0,
+                "bookingType": "Walk In"
+            }
+        ]
+    }, headers=headers)
+    assert bk_import.status_code == 200, bk_import.text
+    imported = bk_import.json()["importedBookings"]
+    assert len(imported) == 2
+    assert imported[0]["id"].startswith("ASZ-")
+    assert imported[0]["manualId"] == "GSZH2701"
+    assert imported[0]["paymentStatus"] == "Fully Paid"
+    assert imported[1]["manualId"] == "CQK24158"
+    assert imported[1]["amountPaid"] == 24.0
+    assert imported[1]["totalAmount"] == 979.0
+    assert imported[1]["paymentStatus"] == "Partially Paid"
+
+    # Bills bulk import preserving billNumber Ref ID + bookingId Ref ID & skipping duplicates
+    bill_import = client.post("/api/bills/bulk-import", json={
+        "bills": [
+            {
+                "billNumber": "INV-GSZH2701",
+                "bookingId": "GSZH2701",
+                "guestName": "Arun",
+                "roomNo": "101",
+                "roomCharge": 932.0,
+                "addOns": [{"id": "a1", "name": "Other Bills", "amount": 113.0}],
+                "total": 1045.0,
+                "date": "2026-12-17"
+            },
+            {
+                "billNumber": "INV-GSZH2701",
+                "bookingId": "GSZH2701",
+                "guestName": "Arun",
+                "roomNo": "101",
+                "roomCharge": 932.0,
+                "total": 1045.0,
+                "date": "2026-12-17"
+            }
+        ]
+    }, headers=headers)
+    assert bill_import.status_code == 200, bill_import.text
+    assert bill_import.json()["importedCount"] == 1
+    assert bill_import.json()["skippedDuplicatesCount"] == 1
+    assert bill_import.json()["importedBills"][0]["billNumber"] == "INV-GSZH2701"
+    assert bill_import.json()["importedBills"][0]["bookingId"] == "GSZH2701"
+
+    # Expenses bulk import preserving refId & skipping duplicates
+    exp_import = client.post("/api/expenses/bulk-import", json={
+        "expenses": [
+            {"refId": "VCH-901", "date": "2026-12-17", "category": "Utilities", "description": "Water tanker", "amount": 600.0},
+            {"refId": "VCH-901", "date": "2026-12-17", "category": "Utilities", "description": "Water tanker", "amount": 600.0}
+        ]
+    }, headers=headers)
+    assert exp_import.status_code == 200, exp_import.text
+    assert exp_import.json()["importedCount"] == 1
+    assert exp_import.json()["skippedDuplicatesCount"] == 1
+    assert exp_import.json()["importedExpenses"][0]["id"] == "VCH-901"
+
+
 
 
 

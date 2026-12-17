@@ -344,9 +344,10 @@ export const Bookings = () => {
                     )}
                   </div>
 
-                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span className="mono" style={{ fontWeight: 600, color: '#475569' }}>#{b.manualId || b.id}</span>
-                    <span style={{ color: '#cbd5e1' }}>&bull;</span>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span className="mono" style={{ fontWeight: 700, color: '#0f766e', background: '#f0fdfa', border: '1px solid #ccfbf1', padding: '1px 6px', borderRadius: '4px' }}>
+                      Ref ID: {b.manualId || b.id}
+                    </span>
                     <span className="mono" style={{ color: '#0284c7', fontWeight: 700 }}>ASZ ID: {b.id}</span>
                     {viewAll && <span className="mono" style={{ fontWeight: 700, color: '#0f766e', background: '#ccfbf1', border: '1px solid #99f6e4', padding: '1px 6px', borderRadius: '4px' }}>{b.propertyCode || 'Property'}</span>}
                   </div>
@@ -630,9 +631,9 @@ export const Bookings = () => {
               setIsImportModalOpen(true);
             }}
             style={{ height: '44px', padding: '0 14px', fontSize: '13px', gap: '6px' }}
-            title={viewAll ? 'Select a single property to import bookings' : (isRegisterOpen ? 'Import bookings from OYO, CSV, or Excel (.xlsx) file' : 'Shift Register is Closed (View-Only Mode)')}
+            title={viewAll ? 'Select a single property to import bookings' : (isRegisterOpen ? 'Import bookings from OYO, CSV, Excel (.xlsx), or PDF file' : 'Shift Register is Closed (View-Only Mode)')}
           >
-            <UploadCloud size={16} color="#0284c7" /> Import OYO / CSV / Excel
+            <UploadCloud size={16} color="#0284c7" /> Import CSV / Excel / PDF
           </button>
         </PageHeaderActions>
       </div>

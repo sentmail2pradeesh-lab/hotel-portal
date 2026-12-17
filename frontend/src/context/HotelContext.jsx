@@ -852,12 +852,12 @@ export const HotelProvider = ({ children }) => {
     }
   };
 
-  const bulkImportBookings = async (bookingsList) => {
+  const bulkImportBookings = async (bookingsList, targetFirmId = null) => {
     if (!checkRegisterOpen()) return;
     try {
-      const res = await api.bulkImportBookings(bookingsList);
+      const res = await api.bulkImportBookings(bookingsList, targetFirmId);
       if (res && res.success) {
-        if (res.importedBookings && res.importedBookings.length > 0) {
+        if ((!targetFirmId || targetFirmId === activePropertyId) && res.importedBookings && res.importedBookings.length > 0) {
           setBookings((prev) => [...res.importedBookings, ...prev]);
         }
         refreshPropertyData();
@@ -866,6 +866,42 @@ export const HotelProvider = ({ children }) => {
     } catch (err) {
       console.error('Failed to bulk import bookings:', err);
       showError(err.message || 'Failed to import external bookings.');
+      throw err;
+    }
+  };
+
+  const bulkImportBills = async (billsList, targetFirmId = null) => {
+    if (!checkRegisterOpen()) return;
+    try {
+      const res = await api.bulkImportBills(billsList, targetFirmId);
+      if (res && res.success) {
+        if ((!targetFirmId || targetFirmId === activePropertyId) && res.importedBills && res.importedBills.length > 0) {
+          setBills((prev) => [...res.importedBills, ...prev]);
+        }
+        refreshPropertyData();
+      }
+      return res;
+    } catch (err) {
+      console.error('Failed to bulk import bills:', err);
+      showError(err.message || 'Failed to import bills.');
+      throw err;
+    }
+  };
+
+  const bulkImportExpenses = async (expensesList, targetFirmId = null) => {
+    if (!checkRegisterOpen()) return;
+    try {
+      const res = await api.bulkImportExpenses(expensesList, targetFirmId);
+      if (res && res.success) {
+        if ((!targetFirmId || targetFirmId === activePropertyId) && res.importedExpenses && res.importedExpenses.length > 0) {
+          setExpenses((prev) => [...res.importedExpenses, ...prev]);
+        }
+        refreshPropertyData();
+      }
+      return res;
+    } catch (err) {
+      console.error('Failed to bulk import expenses:', err);
+      showError(err.message || 'Failed to import expenses.');
       throw err;
     }
   };
@@ -1208,6 +1244,8 @@ export const HotelProvider = ({ children }) => {
         bills,
         addBooking,
         bulkImportBookings,
+        bulkImportBills,
+        bulkImportExpenses,
         confirmBooking,
         checkInBooking,
         allotRoom,

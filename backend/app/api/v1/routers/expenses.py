@@ -6,7 +6,10 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import PropertyAccount, ExpenseModel
-from backend.schemas import ExpenseCreate, ExpenseUpdate, ExpenseResponse
+from backend.schemas import (
+    ExpenseCreate, ExpenseUpdate, ExpenseResponse,
+    ExpenseBulkImportRequest, ExpenseBulkImportResponse
+)
 from backend.app.core.security import get_current_property
 from backend.app.services.event_bus import broadcast_sync
 
@@ -69,6 +72,86 @@ def create_expense(
         description=new_e.description or "",
         amount=new_e.amount,
         createdAt=new_e.created_at
+    )
+
+@router.post("/bulk-import", response_model=ExpenseBulkImportResponse)
+def bulk_import_expenses(
+    req: ExpenseBulkImportRequest,
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    if not req.expenses:
+        return ExpenseBulkImportResponse(
+            success=True,
+            importedCount=0,
+            skippedDuplicatesCount=0,
+            importedExpenses=[]
+        )
+
+    existing_own = db.query(ExpenseModel).filter(ExpenseModel.firm_id == current_user.firm_id).all()
+    existing_own_ids = set(e.id.strip().lower() for e in existing_own if e.id)
+    existing_own_refs = set()
+    for e in existing_own:
+        if e.description and "[Ref:" in e.description:
+            for part in e.description.split("[Ref:"):
+                if "]" in part:
+                    existing_own_refs.add(part.split("]", 1)[0].strip().lower())
+
+    all_exp_ids = set(row[0] for row in db.query(ExpenseModel.id).all() if row[0])
+    all_exp_ids_lower = set(eid.lower() for eid in all_exp_ids)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    imported_list = []
+    skipped_count = 0
+
+    for item in req.expenses:
+        clean_ref = (item.refId or "").strip()[:120]
+        if clean_ref and (clean_ref.lower() in existing_own_ids or clean_ref.lower() in existing_own_refs):
+            skipped_count += 1
+            continue
+
+        desc = (item.description or "").strip()
+        if clean_ref and clean_ref.lower() not in all_exp_ids_lower:
+            exp_id = clean_ref
+        else:
+            exp_id = f"EXP-{int(uuid.uuid4().int % 90000 + 1000)}"
+            while exp_id.lower() in all_exp_ids_lower:
+                exp_id = f"EXP-{int(uuid.uuid4().int % 90000 + 1000)}"
+            if clean_ref and f"[Ref: {clean_ref}]" not in desc:
+                desc = f"{desc} [Ref: {clean_ref}]".strip()
+
+        all_exp_ids.add(exp_id)
+        all_exp_ids_lower.add(exp_id.lower())
+        if clean_ref:
+            existing_own_ids.add(clean_ref.lower())
+
+        amt = max(0.0, float(item.amount or 0.0))
+        new_e = ExpenseModel(
+            id=exp_id,
+            firm_id=current_user.firm_id,
+            date=(item.date or today_str).strip()[:50],
+            category=(item.category or "Miscellaneous").strip()[:100] or "Miscellaneous",
+            description=desc,
+            amount=amt,
+            created_at=now_iso
+        )
+        db.add(new_e)
+        imported_list.append(ExpenseResponse(
+            id=new_e.id,
+            date=new_e.date,
+            category=new_e.category,
+            description=new_e.description or "",
+            amount=new_e.amount,
+            createdAt=new_e.created_at
+        ))
+
+    db.commit()
+    broadcast_sync(current_user.firm_id, "EXPENSE_UPDATED", {"imported": len(imported_list)})
+    return ExpenseBulkImportResponse(
+        success=True,
+        importedCount=len(imported_list),
+        skippedDuplicatesCount=skipped_count,
+        importedExpenses=imported_list
     )
 
 @router.put("/{expense_id}", response_model=ExpenseResponse)

@@ -1,104 +1,337 @@
 import React, { useState, useMemo } from 'react';
 import readXlsxFile from 'read-excel-file/browser';
 import { useHotel } from '../context/HotelContext';
+import { api } from '../services/api';
 import { localDateStr, formatCurrency, formatDate } from '../utils/formatters';
 import { backdropCloseProps } from '../utils/modalBackdrop';
-import { 
-  UploadCloud, 
-  FileText, 
-  CheckCircle2, 
-  AlertCircle, 
-  Download, 
-  X, 
-  ArrowRight, 
-  BedDouble, 
-  Clock, 
-  ShieldCheck,
-  ChevronDown,
+import {
+  UploadCloud,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  ArrowRight,
   RefreshCw,
-  HelpCircle
+  BookOpen,
+  FileText,
+  Receipt,
+  Building2
 } from 'lucide-react';
 import { showError, showWarning } from '../utils/toast';
 
-export const ImportBookingsModal = ({ onClose, onImported }) => {
-  const { bulkImportBookings, bookings, roomsList, isRegisterOpen, activePropertyId, propertiesList } = useHotel();
+const ENTITY_CONFIG = {
+  bookings: {
+    label: 'Bookings',
+    icon: BookOpen,
+    fields: [
+      { key: 'refId', label: 'Booking Ref ID' },
+      { key: 'guestName', label: 'Guest Name *' },
+      { key: 'phone', label: 'Phone Number' },
+      { key: 'email', label: 'Email' },
+      { key: 'room', label: 'Suite / Room No' },
+      { key: 'checkIn', label: 'Check-in / Arrival *' },
+      { key: 'checkOut', label: 'Check-out / Departure *' },
+      { key: 'status', label: 'Booking Status' },
+      { key: 'totalAmount', label: 'Total Amount' },
+      { key: 'remainingAmount', label: 'Remaining / Balance' },
+      { key: 'amountPaid', label: 'Amount Paid' },
+      { key: 'otherBills', label: 'Other Bills / Add-ons' },
+      { key: 'paidVia', label: 'Payment Mode' },
+      { key: 'bookingType', label: 'Channel / Source' },
+      { key: 'guestCount', label: 'Guest Count' }
+    ]
+  },
+  bills: {
+    label: 'Bills & add-ons',
+    icon: FileText,
+    fields: [
+      { key: 'refId', label: 'Bill No / Ref ID' },
+      { key: 'bookingRef', label: 'Booking Ref ID' },
+      { key: 'date', label: 'Bill Date *' },
+      { key: 'guestName', label: 'Guest Name *' },
+      { key: 'roomNo', label: 'Room No' },
+      { key: 'folioType', label: 'Folio Type' },
+      { key: 'roomCharge', label: 'Room Charge / Revenue' },
+      { key: 'addOnsAmount', label: 'Add-ons / Other Bills' },
+      { key: 'total', label: 'Total Amount *' }
+    ]
+  },
+  expenses: {
+    label: 'Daily expenses',
+    icon: Receipt,
+    fields: [
+      { key: 'refId', label: 'Expense / Ref ID' },
+      { key: 'date', label: 'Expense Date *' },
+      { key: 'category', label: 'Category *' },
+      { key: 'description', label: 'Description / Particulars' },
+      { key: 'amount', label: 'Amount *' }
+    ]
+  }
+};
 
-  const [csvFile, setCsvFile] = useState(null);
+const cleanHeader = (str) => String(str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const matchByPatterns = (headers, patterns, usedSet) => {
+  for (const pat of patterns) {
+    for (const h of headers) {
+      if (usedSet.has(h)) continue;
+      const c = cleanHeader(h);
+      if (pat(c)) {
+        usedSet.add(h);
+        return h;
+      }
+    }
+  }
+  return '';
+};
+
+const detectColumns = (headers, entityType) => {
+  const used = new Set();
+
+  if (entityType === 'bills') {
+    const refId = matchByPatterns(headers, [
+      (c) => c === 'billno' || c === 'billnumber' || c === 'invoiceno' || c === 'invoicenumber',
+      (c) => c.includes('billno') || c.includes('billnum') || c.includes('invoiceno') || c.includes('receiptno') || c.includes('voucherno'),
+      (c) => c === 'billid' || c.includes('refid') || c.includes('refno') || c.includes('reference'),
+      (c) => c.includes('bookingid') || c.includes('oyoid') || c === 'id'
+    ], used);
+    const bookingRef = matchByPatterns(headers, [
+      (c) => c.includes('bookingid') || c.includes('bookingref') || c.includes('stayid') || c.includes('reservationid') || c.includes('manualid')
+    ], used);
+    const date = matchByPatterns(headers, [
+      (c) => c === 'date' || c.includes('billdate') || c.includes('invoicedate'),
+      (c) => c.includes('departure') || c.includes('checkout') || c.includes('arrival') || c.includes('checkin')
+    ], used);
+    const guestName = matchByPatterns(headers, [
+      (c) => c.includes('guestname') || c.includes('customername') || c === 'guest' || c === 'customer' || c.includes('billedto') || c === 'name'
+    ], used);
+    const roomNo = matchByPatterns(headers, [
+      (c) => c.includes('roomno') || c.includes('roomnumber') || c === 'room' || c.includes('suite')
+    ], used);
+    const folioType = matchByPatterns(headers, [
+      (c) => c.includes('foliotype') || c === 'folio' || c.includes('billingtype')
+    ], used);
+    const roomCharge = matchByPatterns(headers, [
+      (c) => c.includes('roomcharge') || c.includes('roomrevenue') || c.includes('roomrate') || c.includes('tariff') || c.includes('subtotal')
+    ], used);
+    const addOnsAmount = matchByPatterns(headers, [
+      (c) => c.includes('otherbills') || c.includes('addon') || c.includes('extracharge') || c.includes('service') || c.includes('tax')
+    ], used);
+    const total = matchByPatterns(headers, [
+      (c) => c === 'total' || c === 'totalinr' || c === 'totalamount' || c.includes('grandtotal') || c.includes('netamount'),
+      (c) => c.includes('total') || c.includes('amount')
+    ], used);
+    return { refId, bookingRef, date, guestName, roomNo, folioType, roomCharge, addOnsAmount, total };
+  }
+
+  if (entityType === 'expenses') {
+    const refId = matchByPatterns(headers, [
+      (c) => c.includes('expenseid') || c.includes('refid') || c.includes('refno') || c.includes('reference'),
+      (c) => c.includes('voucherno') || c.includes('receiptno') || c.includes('billno') || c.includes('invoiceno'),
+      (c) => c.includes('bookingid') || c === 'id'
+    ], used);
+    const date = matchByPatterns(headers, [
+      (c) => c === 'date' || c.includes('expensedate') || c.includes('billdate') || c.includes('paiddate'),
+      (c) => c.includes('date')
+    ], used);
+    const category = matchByPatterns(headers, [
+      (c) => c.includes('category') || c.includes('expensehead') || c === 'head' || c.includes('department') || c.includes('account'),
+      (c) => c.includes('type') || c.includes('source')
+    ], used);
+    const description = matchByPatterns(headers, [
+      (c) => c.includes('description') || c.includes('particulars') || c.includes('narration') || c.includes('remarks') || c.includes('details'),
+      (c) => c.includes('notes') || c.includes('vendor') || c.includes('item') || c.includes('paidto') || c.includes('guest')
+    ], used);
+    const amount = matchByPatterns(headers, [
+      (c) => c === 'amount' || c === 'amountinr' || c.includes('expenseamount'),
+      (c) => c.includes('totalamount') || c === 'total' || c.includes('debit') || c.includes('cost') || c.includes('amount')
+    ], used);
+    return { refId, date, category, description, amount };
+  }
+
+  // Bookings mapping (supports OYO PDF/Excel, MMT, Agoda, Aszen CSV exports)
+  const refId = matchByPatterns(headers, [
+    (c) => c === 'bookingid' || c === 'refid' || c === 'manualid' || c === 'oyoid',
+    (c) => c.includes('bookingid') || c.includes('refid') || c.includes('refno') || c.includes('reference') || c.includes('oyoid') || c.includes('orderid') || c.includes('resid') || c.includes('confirmation') || c === 'id'
+  ], used);
+  const guestName = matchByPatterns(headers, [
+    (c) => c.includes('guestname') || c.includes('customername') || c.includes('primaryguest'),
+    (c) => c === 'guest' || c === 'customer' || c.includes('traveler') || c.includes('fullname') || c === 'name'
+  ], used);
+  const phone = matchByPatterns(headers, [
+    (c) => c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell') || c.includes('tel')
+  ], used);
+  const email = matchByPatterns(headers, [
+    (c) => c.includes('email') || c.includes('mail')
+  ], used);
+  const room = matchByPatterns(headers, [
+    (c) => c.includes('roomno') || c.includes('roomnumber') || c.includes('allottedroom') || c === 'room' || c.includes('suite')
+  ], used);
+  const checkIn = matchByPatterns(headers, [
+    (c) => c.includes('checkin') || c.includes('arrival') || c.includes('startdate') || c.includes('fromdate') || c === 'from'
+  ], used);
+  const checkOut = matchByPatterns(headers, [
+    (c) => c.includes('checkout') || c.includes('departure') || c.includes('enddate') || c.includes('todate') || c === 'to'
+  ], used);
+  const status = matchByPatterns(headers, [
+    (c) => c.includes('bookingstatus') || c.includes('staystatus') || c === 'status'
+  ], used);
+  const remainingAmount = matchByPatterns(headers, [
+    (c) => c.includes('remaining') || c.includes('balance') || c.includes('due') || c.includes('pendingamount')
+  ], used);
+  const amountPaid = matchByPatterns(headers, [
+    (c) => c.includes('amountpaid') || c === 'paidinr' || c.includes('paidamount') || c.includes('received') || c === 'paid'
+  ], used);
+  const totalAmount = matchByPatterns(headers, [
+    (c) => c === 'totalamount' || c === 'totalinr' || c.includes('bookingamount') || c.includes('grandtotal') || c.includes('gross'),
+    (c) => c.includes('roomrevenue') || c.includes('sellingprice') || c.includes('payable') || c.includes('tariff') || c === 'total' || c === 'amount'
+  ], used);
+  const otherBills = matchByPatterns(headers, [
+    (c) => c.includes('otherbills') || c.includes('addon') || c.includes('extracharge')
+  ], used);
+  const paidVia = matchByPatterns(headers, [
+    (c) => c.includes('paidvia') || c.includes('paymentmode') || c.includes('paymentmethod') || c.includes('paymenttype') || c.includes('paymode')
+  ], used);
+  const bookingType = matchByPatterns(headers, [
+    (c) => c.includes('bookingsource') || c.includes('source') || c.includes('channel') || c.includes('portal') || c.includes('bookingtype') || c === 'ota' || c.includes('platform')
+  ], used);
+  const guestCount = matchByPatterns(headers, [
+    (c) => c.includes('guestcount') || c.includes('noofguests') || c.includes('guests') || c.includes('sleepers') || c.includes('adults') || c.includes('pax')
+  ], used);
+
+  return {
+    refId,
+    guestName,
+    phone,
+    email,
+    room,
+    checkIn,
+    checkOut,
+    status,
+    totalAmount,
+    remainingAmount,
+    amountPaid,
+    otherBills,
+    paidVia,
+    bookingType,
+    guestCount
+  };
+};
+
+const parseAmount = (val) => {
+  if (val === null || val === undefined || val === '') return 0;
+  const cleaned = String(val).replace(/[^0-9.-]/g, '');
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+};
+
+const normalizeBookingStatus = (rawStatus, checkIn, checkOut, todayStr) => {
+  const low = String(rawStatus || '').trim().toLowerCase();
+  if (low) {
+    if (low === 'checked in' || low === 'checked-in' || low === 'in-house' || low === 'in house') return 'In-House';
+    if (low === 'checked out' || low === 'checked-out' || low === 'completed') return 'Completed';
+    if (low === 'cancelled' || low === 'canceled') return 'Cancelled';
+    if (low === 'no show' || low === 'no-show' || low === 'noshow' || low === 'archived') return 'Archived';
+    if (low === 'confirmed' || low === 'upcoming' || low === 'booked' || low === 'reserved') return 'Upcoming';
+  }
+  if (checkOut < todayStr) return 'Completed';
+  if (checkIn <= todayStr && (checkOut > todayStr || checkIn === checkOut)) return 'In-House';
+  return 'Upcoming';
+};
+
+export const ImportBookingsModal = ({
+  onClose,
+  onImported,
+  initialEntityType = 'bookings',
+  allowTypeSwitch = false
+}) => {
+  const {
+    bulkImportBookings,
+    bulkImportBills,
+    bulkImportExpenses,
+    bookings,
+    bills,
+    expenses,
+    roomsList,
+    isRegisterOpen,
+    activePropertyId,
+    propertiesList,
+    isSuperAdmin,
+    isAdmin
+  } = useHotel();
+
+  const [entityType, setEntityType] = useState(initialEntityType);
+  const [targetFirmId, setTargetFirmId] = useState(activePropertyId || propertiesList[0]?.firmId || '');
+  const [uploadedFile, setUploadedFile] = useState(null);
   const [parsedHeaders, setParsedHeaders] = useState([]);
   const [parsedRows, setParsedRows] = useState([]);
   const [parseError, setParseError] = useState('');
+  const [isParsing, setIsParsing] = useState(false);
   const [columnMapping, setColumnMapping] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [importResult, setImportResult] = useState(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showMappingConfig, setShowMappingConfig] = useState(false);
 
-  const activeProp = (propertiesList || []).find(p => p.firmId === activePropertyId);
+  const effectiveFirmId = targetFirmId || activePropertyId || propertiesList[0]?.firmId || '';
+  const targetProp = (propertiesList || []).find((p) => p.firmId === effectiveFirmId);
+  const canSwitchProperty = (isSuperAdmin || isAdmin) && (propertiesList || []).length > 1;
+  const activeConfig = ENTITY_CONFIG[entityType] || ENTITY_CONFIG.bookings;
 
-  // Existing booking reference IDs for duplicate detection
-  const existingIdsSet = useMemo(() => {
+  // Existing Ref IDs for duplicate prevention on the active property
+  const existingBookingRefs = useMemo(() => {
     const s = new Set();
-    (bookings || []).forEach(b => {
-      if (b.id) s.add(b.id.toLowerCase());
-      if (b.manualId) s.add(b.manualId.toLowerCase());
-    });
+    if (effectiveFirmId === activePropertyId) {
+      (bookings || []).forEach((b) => {
+        if (b.id) s.add(b.id.toLowerCase());
+        if (b.manualId) s.add(b.manualId.toLowerCase());
+      });
+    }
     return s;
-  }, [bookings]);
+  }, [bookings, effectiveFirmId, activePropertyId]);
 
-  // Valid rooms set
-  const validRoomsSet = useMemo(() => {
-    return new Set((roomsList || []).map(r => r.toString().toLowerCase().trim()));
-  }, [roomsList]);
+  const existingBillRefs = useMemo(() => {
+    const s = new Set();
+    if (effectiveFirmId === activePropertyId) {
+      (bills || []).forEach((b) => {
+        if (b.id) s.add(b.id.toLowerCase());
+        if (b.billNumber) s.add(b.billNumber.toLowerCase());
+      });
+    }
+    return s;
+  }, [bills, effectiveFirmId, activePropertyId]);
 
-  // Download Sample CSV Template
-  const handleDownloadSampleTemplate = () => {
-    const sampleHeaders = [
-      'Booking ID',
-      'Guest Name',
-      'Phone Number',
-      'Email',
-      'Room Number',
-      'Check In Date',
-      'Check Out Date',
-      'Amount Paid',
-      'Payment Mode',
-      'Booking Source',
-      'No of Guests'
-    ];
+  const existingExpenseRefs = useMemo(() => {
+    const s = new Set();
+    if (effectiveFirmId === activePropertyId) {
+      (expenses || []).forEach((e) => {
+        if (e.id) s.add(e.id.toLowerCase());
+        if (e.description && e.description.includes('[Ref:')) {
+          const match = e.description.match(/\[Ref:\s*([^\]]+)\]/i);
+          if (match) s.add(match[1].trim().toLowerCase());
+        }
+      });
+    }
+    return s;
+  }, [expenses, effectiveFirmId, activePropertyId]);
 
-    const today = new Date();
-    const todayStr = localDateStr(today);
-    const nextWeek = new Date(today);
-    nextWeek.setDate(nextWeek.getDate() + 4);
-    const nextWeekStr = localDateStr(nextWeek);
+  const validRoomsSet = useMemo(
+    () => new Set((roomsList || []).map((r) => r.toString().toLowerCase().trim())),
+    [roomsList]
+  );
 
-    const sampleRows = [
-      ['OYO-98241', 'Vikram Rathore', '9876543210', 'vikram@gmail.com', '101', todayStr, nextWeekStr, '4800', 'Online Pre-paid', 'OYO', '2'],
-      ['OYO-98242', 'Ananya Sen', '9812345678', 'ananya@outlook.com', '202', todayStr, nextWeekStr, '3600', 'Pay at Hotel', 'OYO', '1'],
-      ['BK-MMT-103', 'Rohan Mehra', '9988776655', 'rohan@yahoo.com', '301', '2026-10-01', '2026-10-04', '5400', 'UPI', 'MakeMyTrip', '3']
-    ];
-
-    const csvContent = [
-      sampleHeaders.join(','),
-      ...sampleRows.map(row => row.map(v => `"${v}"`).join(','))
-    ].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', 'sample_oyo_bookings.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleEntityTypeChange = (nextType) => {
+    setEntityType(nextType);
+    setImportResult(null);
+    if (parsedHeaders.length > 0) {
+      setColumnMapping(detectColumns(parsedHeaders, nextType));
+    }
   };
 
-  // Robust RFC 4180 client-side CSV parser (supports BOM, , / ; / tab delimiters, "" escapes, and apostrophes)
+  // Robust RFC 4180 client-side CSV parser (supports BOM, , / ; / tab delimiters, "" escapes)
   const parseCSV = (rawText) => {
     const text = String(rawText || '').replace(/^\uFEFF/, '');
     if (!text.trim()) return { headers: [], rows: [] };
 
-    // Detect delimiter from first non-empty line outside quotes
     const firstLine = text.split(/\r\n|\n|\r/).find((l) => l.trim().length > 0) || '';
     const countDelim = (ch) => {
       let count = 0;
@@ -159,11 +392,15 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
     }
 
     if (matrix.length === 0) return { headers: [], rows: [] };
-    const headers = matrix[0].map((h, idx) => h || `Column ${idx + 1}`);
+    const headerIdx = matrix.findIndex((row) => row.filter((v) => v.length > 0).length >= 2);
+    const startIdx = headerIdx >= 0 ? headerIdx : 0;
+    const headers = matrix[startIdx].map((h, idx) => h || `Column ${idx + 1}`);
     const rows = [];
-    for (let r = 1; r < matrix.length; r++) {
+    for (let r = startIdx + 1; r < matrix.length; r++) {
       const values = matrix[r];
       if (values.some((v) => v.length > 0)) {
+        const firstVal = String(values[0] || '').trim().toLowerCase();
+        if (firstVal === 'total' || firstVal === 'grand total') continue;
         const rowObj = {};
         headers.forEach((h, idx) => {
           rowObj[h] = values[idx] ?? '';
@@ -172,54 +409,6 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
       }
     }
     return { headers, rows };
-  };
-
-  // Intelligent column auto-detector
-  const detectColumns = (headers) => {
-    const mapping = {
-      bookingId: '',
-      guestName: '',
-      phone: '',
-      email: '',
-      room: '',
-      checkIn: '',
-      checkOut: '',
-      amountPaid: '',
-      paidVia: '',
-      bookingType: '',
-      guestCount: ''
-    };
-
-    const clean = str => str.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-    headers.forEach(h => {
-      const c = clean(h);
-      if (!mapping.bookingId && (c.includes('bookingid') || c.includes('oyoid') || c.includes('orderid') || c.includes('reference') || c.includes('resid') || c.includes('confirmation') || c.includes('refno') || c === 'id')) {
-        mapping.bookingId = h;
-      } else if (!mapping.guestName && (c.includes('guestname') || c.includes('customername') || c.includes('primaryguest') || c.includes('guest') || c.includes('customer') || c.includes('traveler') || c.includes('fullname') || c === 'name')) {
-        mapping.guestName = h;
-      } else if (!mapping.phone && (c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell') || c.includes('tel'))) {
-        mapping.phone = h;
-      } else if (!mapping.email && (c.includes('email') || c.includes('mail'))) {
-        mapping.email = h;
-      } else if (!mapping.room && (c.includes('roomno') || c.includes('roomnumber') || c.includes('suite') || c === 'room' || c.includes('allottedroom'))) {
-        mapping.room = h;
-      } else if (!mapping.checkIn && (c.includes('checkin') || c.includes('arrival') || c.includes('startdate') || c.includes('fromdate') || c === 'from')) {
-        mapping.checkIn = h;
-      } else if (!mapping.checkOut && (c.includes('checkout') || c.includes('departure') || c.includes('enddate') || c.includes('todate') || c === 'to')) {
-        mapping.checkOut = h;
-      } else if (!mapping.amountPaid && (c.includes('amountpaid') || c.includes('totalamount') || c.includes('bookingamount') || c.includes('sellingprice') || c.includes('payable') || c.includes('tariff') || c.includes('price') || c.includes('gross') || c === 'amount' || c === 'total' || c === 'paid')) {
-        mapping.amountPaid = h;
-      } else if (!mapping.paidVia && (c.includes('paidvia') || c.includes('paymentmode') || c.includes('paymentstatus') || c.includes('paymentmethod') || c.includes('paymenttype') || c.includes('paymode'))) {
-        mapping.paidVia = h;
-      } else if (!mapping.bookingType && (c.includes('source') || c.includes('channel') || c.includes('portal') || c.includes('bookingtype') || c === 'ota' || c.includes('platform'))) {
-        mapping.bookingType = h;
-      } else if (!mapping.guestCount && (c.includes('guests') || c.includes('guestcount') || c.includes('adults') || c.includes('pax') || c.includes('noofguests'))) {
-        mapping.guestCount = h;
-      }
-    });
-
-    return mapping;
   };
 
   // Parse .xlsx / .xlsm Excel files client-side via read-excel-file
@@ -239,7 +428,6 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
       .filter((row) => row.some((v) => v.length > 0));
 
     if (matrix.length === 0) return { headers: [], rows: [] };
-    // Skip single-cell report title banners if followed by a multi-column header row
     const headerIdx = matrix.findIndex((row) => row.filter((v) => v.length > 0).length >= 2);
     const startIdx = headerIdx >= 0 ? headerIdx : 0;
     const headers = matrix[startIdx].map((h, idx) => h || `Column ${idx + 1}`);
@@ -247,6 +435,8 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
     for (let r = startIdx + 1; r < matrix.length; r++) {
       const values = matrix[r];
       if (values.some((v) => v.length > 0)) {
+        const firstVal = String(values[0] || '').trim().toLowerCase();
+        if (firstVal === 'total' || firstVal === 'grand total') continue;
         const rowObj = {};
         headers.forEach((h, idx) => {
           rowObj[h] = values[idx] ?? '';
@@ -257,42 +447,69 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
     return { headers, rows };
   };
 
-  // Process File (.csv or .xlsx)
+  // Process File (.csv, .xlsx, or .pdf)
   const handleFileProcess = async (file) => {
     if (!file) return;
     setParseError('');
     setImportResult(null);
 
     if (/\.xls$/i.test(file.name)) {
-      setCsvFile(null);
+      setUploadedFile(null);
       setParsedHeaders([]);
       setParsedRows([]);
-      setParseError('Legacy Excel 97-2003 (.xls) files are not supported directly. In Excel, click File > Save As > Excel Workbook (.xlsx) or CSV (.csv) and upload again.');
+      setParseError('Legacy Excel 97-2003 (.xls) files are not supported directly. Save as .xlsx, .csv, or .pdf and upload again.');
       return;
     }
 
-    const isXlsxName = /\.(xlsx|xlsm)$/i.test(file.name);
-    if (isXlsxName) {
-      setCsvFile(file);
+    if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+      setUploadedFile(file);
+      setIsParsing(true);
+      try {
+        const res = await api.parseImportPdf(file, effectiveFirmId);
+        const headers = res?.headers || [];
+        const rows = res?.rows || [];
+        setParsedHeaders(headers);
+        setParsedRows(rows);
+        if (rows.length === 0) {
+          setParseError('No structured table rows were found in this PDF file. Please verify the PDF contains a data table.');
+        } else {
+          setColumnMapping(detectColumns(headers, entityType));
+        }
+      } catch (err) {
+        setUploadedFile(null);
+        setParsedHeaders([]);
+        setParsedRows([]);
+        setParseError(err.message || 'Could not extract table columns from this PDF file.');
+      } finally {
+        setIsParsing(false);
+      }
+      return;
+    }
+
+    if (/\.(xlsx|xlsm)$/i.test(file.name)) {
+      setUploadedFile(file);
+      setIsParsing(true);
       try {
         const { headers, rows } = await parseXlsx(file);
         setParsedHeaders(headers);
         setParsedRows(rows);
         if (rows.length === 0) {
-          setParseError('No booking rows were found in this Excel (.xlsx) file. Make sure the first sheet has a header row and at least one data row.');
+          setParseError('No rows were found in this Excel (.xlsx) file. Ensure the sheet has headers and at least one data row.');
         } else {
-          setColumnMapping(detectColumns(headers));
+          setColumnMapping(detectColumns(headers, entityType));
         }
       } catch (err) {
-        setCsvFile(null);
+        setUploadedFile(null);
         setParsedHeaders([]);
         setParsedRows([]);
         setParseError(`Could not read Excel (.xlsx) file: ${err.message || 'Invalid spreadsheet format.'}`);
+      } finally {
+        setIsParsing(false);
       }
       return;
     }
 
-    setCsvFile(file);
+    setUploadedFile(file);
     const reader = new FileReader();
     reader.onload = async (e) => {
       const text = e.target.result;
@@ -302,12 +519,12 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
           setParsedHeaders(headers);
           setParsedRows(rows);
           if (rows.length === 0) {
-            setParseError('No booking rows were found in this Excel (.xlsx) file.');
+            setParseError('No rows were found in this Excel (.xlsx) file.');
           } else {
-            setColumnMapping(detectColumns(headers));
+            setColumnMapping(detectColumns(headers, entityType));
           }
         } catch (err) {
-          setCsvFile(null);
+          setUploadedFile(null);
           setParsedHeaders([]);
           setParsedRows([]);
           setParseError(`Could not read Excel (.xlsx) file: ${err.message || 'Invalid spreadsheet format.'}`);
@@ -318,13 +535,13 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
       setParsedHeaders(headers);
       setParsedRows(rows);
       if (rows.length === 0) {
-        setParseError('No booking rows were found in this CSV file. Make sure it has a header row and at least one data row.');
+        setParseError('No rows were found in this CSV file. Ensure it has a header row and at least one data row.');
       } else {
-        setColumnMapping(detectColumns(headers));
+        setColumnMapping(detectColumns(headers, entityType));
       }
     };
     reader.onerror = () => {
-      setParseError('Unable to read the selected file. Please try another .csv or .xlsx file.');
+      setParseError('Unable to read the selected file. Please try another .csv, .xlsx, or .pdf file.');
     };
     reader.readAsText(file);
   };
@@ -399,39 +616,122 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
     return clean;
   };
 
-  // Mapped Rows for Preview & Import
+  // Mapped Rows for Preview & Import across Bookings / Bills / Expenses
   const mappedRecords = useMemo(() => {
     const todayStr = localDateStr();
-    const seenCsvRefs = new Set();
+    const seenRefs = new Set();
 
+    if (entityType === 'bills') {
+      return parsedRows.map((row, index) => {
+        const refId = String(row[columnMapping.refId] || '').trim();
+        const bookingRef = String(row[columnMapping.bookingRef] || '').trim();
+        const date = standardizeDate(row[columnMapping.date]) || todayStr;
+        const guestName = String(row[columnMapping.guestName] || '').trim() || `Guest ${index + 1}`;
+        const roomNo = String(row[columnMapping.roomNo] || '').trim() || 'N/A';
+        const folioType = String(row[columnMapping.folioType] || '').trim() || 'Folio A (Master / Room Tariff)';
+        const roomCharge = parseAmount(row[columnMapping.roomCharge]);
+        const addOnsAmount = parseAmount(row[columnMapping.addOnsAmount]);
+        let total = parseAmount(row[columnMapping.total]);
+        if (total <= 0 && (roomCharge > 0 || addOnsAmount > 0)) {
+          total = roomCharge + addOnsAmount;
+        }
+        const effectiveRoomCharge = roomCharge > 0 ? roomCharge : Math.max(0, total - addOnsAmount);
+        const addOns = addOnsAmount > 0
+          ? [{ id: `addon_${index + 1}`, name: 'Other Bills / Add-ons', amount: addOnsAmount }]
+          : [];
+
+        const effectiveRef = refId || (bookingRef ? `BILL-${bookingRef}` : `BILL-IMP-${index + 101}`);
+        const refLower = effectiveRef.toLowerCase();
+        const isDuplicate = Boolean(
+          effectiveRef && (existingBillRefs.has(refLower) || seenRefs.has(refLower))
+        );
+        if (effectiveRef) seenRefs.add(refLower);
+
+        return {
+          billNumber: effectiveRef,
+          bookingId: bookingRef || null,
+          date,
+          guestName,
+          roomNo,
+          folioType,
+          roomCharge: effectiveRoomCharge,
+          addOnsAmount,
+          addOns,
+          total,
+          isDuplicate
+        };
+      });
+    }
+
+    if (entityType === 'expenses') {
+      return parsedRows.map((row, index) => {
+        const refId = String(row[columnMapping.refId] || '').trim();
+        const date = standardizeDate(row[columnMapping.date]) || todayStr;
+        const category = String(row[columnMapping.category] || '').trim() || 'Miscellaneous';
+        const description = String(row[columnMapping.description] || '').trim() || `${category} Expense`;
+        const amount = parseAmount(row[columnMapping.amount]);
+
+        const refLower = refId.toLowerCase();
+        const isDuplicate = Boolean(
+          refId && (existingExpenseRefs.has(refLower) || seenRefs.has(refLower))
+        );
+        if (refId) seenRefs.add(refLower);
+
+        return {
+          refId: refId || `EXT-EXP-${index + 101}`,
+          hasExplicitRef: Boolean(refId),
+          date,
+          category,
+          description,
+          amount,
+          isDuplicate
+        };
+      });
+    }
+
+    // Bookings
     return parsedRows.map((row, index) => {
-      const refId = (row[columnMapping.bookingId] || '').trim();
-      const guest = (row[columnMapping.guestName] || '').trim() || `Guest ${index + 1}`;
-      const phone = (row[columnMapping.phone] || '').trim();
-      const email = (row[columnMapping.email] || '').trim();
-      const roomRaw = (row[columnMapping.room] || '').trim();
+      const refId = String(row[columnMapping.refId] || '').trim();
+      const guest = String(row[columnMapping.guestName] || '').trim() || `Guest ${index + 1}`;
+      const phone = String(row[columnMapping.phone] || '').trim();
+      const email = String(row[columnMapping.email] || '').trim();
+      const roomRaw = String(row[columnMapping.room] || '').trim();
       const checkIn = standardizeDate(row[columnMapping.checkIn]) || todayStr;
       let checkOut = standardizeDate(row[columnMapping.checkOut]) || checkIn;
       if (checkOut < checkIn) checkOut = checkIn;
-      const amount = parseFloat(String(row[columnMapping.amountPaid] || '0').replace(/[^0-9.]/g, '')) || 0;
-      const paidVia = (row[columnMapping.paidVia] || 'Online Pre-paid').trim();
-      const portal = (row[columnMapping.bookingType] || 'OYO').trim();
+
+      const totalRaw = columnMapping.totalAmount ? parseAmount(row[columnMapping.totalAmount]) : 0;
+      const paidRaw = columnMapping.amountPaid ? parseAmount(row[columnMapping.amountPaid]) : 0;
+      const hasRemainingCol = Boolean(columnMapping.remainingAmount && row[columnMapping.remainingAmount] !== undefined && String(row[columnMapping.remainingAmount]).trim() !== '');
+      const remainingRaw = hasRemainingCol ? parseAmount(row[columnMapping.remainingAmount]) : null;
+      const otherBillsAmt = columnMapping.otherBills ? parseAmount(row[columnMapping.otherBills]) : 0;
+
+      let totalAmount = totalRaw > 0 ? totalRaw : paidRaw;
+      let amountPaid = paidRaw;
+      if (remainingRaw !== null && totalAmount > 0) {
+        amountPaid = Math.max(0, totalAmount - remainingRaw);
+      } else if (!columnMapping.amountPaid && totalAmount > 0) {
+        amountPaid = totalAmount;
+      }
+
+      const rawPaidVia = String(row[columnMapping.paidVia] || '').trim();
+      const paidVia = rawPaidVia || (amountPaid <= 0 && totalAmount > 0 ? 'Pending' : 'Online Pre-paid');
+      const portal = String(row[columnMapping.bookingType] || 'OYO').trim() || 'OYO';
       const guests = parseInt(String(row[columnMapping.guestCount] || '1').replace(/[^0-9]/g, ''), 10) || 1;
+      const rawStatus = columnMapping.status ? row[columnMapping.status] : '';
+      const stayCategory = normalizeBookingStatus(rawStatus, checkIn, checkOut, todayStr);
 
       const refLower = refId.toLowerCase();
       const isDuplicate = Boolean(
-        refId && (existingIdsSet.has(refLower) || seenCsvRefs.has(refLower))
+        refId && (existingBookingRefs.has(refLower) || seenRefs.has(refLower))
       );
-      if (refId) seenCsvRefs.add(refLower);
+      if (refId) seenRefs.add(refLower);
 
       const isRoomValid = Boolean(roomRaw && validRoomsSet.has(roomRaw.toLowerCase()));
 
-      let stayCategory = 'Upcoming';
-      if (checkOut < todayStr) {
-        stayCategory = 'Completed';
-      } else if (checkIn <= todayStr && (checkOut > todayStr || checkIn === checkOut)) {
-        stayCategory = 'In-House';
-      }
+      let paymentBadge = 'Fully Paid';
+      if (totalAmount > 0 && amountPaid <= 0) paymentBadge = 'Unpaid';
+      else if (totalAmount > 0 && amountPaid < totalAmount) paymentBadge = 'Partially Paid';
 
       return {
         manualId: refId || `EXT-${index + 101}`,
@@ -443,29 +743,93 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
         isRoomValid,
         checkIn,
         checkOut,
-        amountPaid: amount,
-        totalAmount: amount,
+        amountPaid,
+        totalAmount,
+        remainingAmount: remainingRaw,
+        otherBillsAmt,
+        paymentBadge,
         paidVia,
-        bookingType: portal || 'OYO',
+        bookingType: portal,
         guestCount: guests,
         stayCategory,
         isDuplicate
       };
     });
-  }, [parsedRows, columnMapping, existingIdsSet, validRoomsSet]);
+  }, [parsedRows, columnMapping, entityType, existingBookingRefs, existingBillRefs, existingExpenseRefs, validRoomsSet]);
 
-  const validCount = mappedRecords.filter(r => !r.isDuplicate).length;
-  const duplicateCount = mappedRecords.filter(r => r.isDuplicate).length;
+  const validCount = mappedRecords.filter((r) => !r.isDuplicate).length;
+  const duplicateCount = mappedRecords.filter((r) => r.isDuplicate).length;
 
-  // Execute Import
+  // Execute Import for Bookings, Bills, or Expenses
   const handleExecuteImport = async () => {
     if (!isRegisterOpen) {
-      showWarning('Shift Register Closed', 'Please open shift register to import bookings.');
+      showWarning('Shift Register Closed', 'Please open shift register to import records.');
       return;
     }
-    const importPayload = mappedRecords
-      .filter(r => !r.isDuplicate)
-      .map(r => ({
+
+    const toImport = mappedRecords.filter((r) => !r.isDuplicate);
+    if (toImport.length === 0) {
+      showWarning('No New Records', `No new ${activeConfig.label.toLowerCase()} to import. All rows already exist.`);
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      if (entityType === 'bills') {
+        const payload = toImport.map((r) => ({
+          billNumber: r.billNumber,
+          bookingId: r.bookingId,
+          propertyName: targetProp?.firmName || undefined,
+          folioType: r.folioType,
+          guestName: r.guestName,
+          roomNo: r.roomNo,
+          roomCharge: r.roomCharge,
+          addOns: r.addOns,
+          total: r.total,
+          date: r.date
+        }));
+        const res = await bulkImportBills(payload, effectiveFirmId);
+        if (!res || !res.success) {
+          showError('Import Failed', 'Server did not confirm the bills import.');
+          return;
+        }
+        const importedBills = res.importedBills || [];
+        setImportResult({
+          success: true,
+          entityLabel: 'bill(s)',
+          importedCount: res.importedCount ?? importedBills.length,
+          skippedCount: res.skippedDuplicatesCount ?? duplicateCount
+        });
+        if (onImported) onImported(importedBills);
+        return;
+      }
+
+      if (entityType === 'expenses') {
+        const payload = toImport.map((r) => ({
+          refId: r.hasExplicitRef ? r.refId : null,
+          date: r.date,
+          category: r.category,
+          description: r.description,
+          amount: r.amount
+        }));
+        const res = await bulkImportExpenses(payload, effectiveFirmId);
+        if (!res || !res.success) {
+          showError('Import Failed', 'Server did not confirm the expenses import.');
+          return;
+        }
+        const importedExpenses = res.importedExpenses || [];
+        setImportResult({
+          success: true,
+          entityLabel: 'expense(s)',
+          importedCount: res.importedCount ?? importedExpenses.length,
+          skippedCount: res.skippedDuplicatesCount ?? duplicateCount
+        });
+        if (onImported) onImported(importedExpenses);
+        return;
+      }
+
+      // Bookings
+      const payload = toImport.map((r) => ({
         manualId: r.manualId,
         guestName: r.guestName,
         phone: r.phone,
@@ -473,21 +837,16 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
         room: r.room || null,
         checkIn: r.checkIn,
         checkOut: r.checkOut,
+        status: r.stayCategory,
         amountPaid: r.amountPaid,
         totalAmount: r.totalAmount,
+        remainingAmount: r.remainingAmount,
         paidVia: r.paidVia,
         bookingType: r.bookingType,
-        guestCount: r.guestCount
+        guestCount: r.guestCount,
+        notes: r.otherBillsAmt > 0 ? `Imported from ${r.bookingType} (Other Bills: ₹${r.otherBillsAmt})` : `Imported from ${r.bookingType}`
       }));
-
-    if (importPayload.length === 0) {
-      showWarning('No New Bookings', 'No new valid bookings to import. All rows are already registered.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const res = await bulkImportBookings(importPayload);
+      const res = await bulkImportBookings(payload, effectiveFirmId);
       if (!res || !res.success) {
         showError('Import Failed', 'Server did not confirm the booking import.');
         return;
@@ -495,15 +854,16 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
       const importedBookings = res.importedBookings || [];
       setImportResult({
         success: true,
+        entityLabel: 'reservation(s)',
         importedCount: res.importedCount ?? importedBookings.length,
         skippedCount: res.skippedDuplicatesCount ?? duplicateCount,
-        inHouseCount: importedBookings.filter(b => b.status === 'In-House').length,
-        upcomingCount: importedBookings.filter(b => b.status === 'Upcoming').length,
-        completedCount: importedBookings.filter(b => b.status === 'Completed').length
+        inHouseCount: importedBookings.filter((b) => b.status === 'In-House').length,
+        upcomingCount: importedBookings.filter((b) => b.status === 'Upcoming').length,
+        completedCount: importedBookings.filter((b) => b.status === 'Completed').length
       });
       if (onImported) onImported(importedBookings);
     } catch (err) {
-      showError('Import Failed', err.message || 'Error occurred while importing bookings.');
+      showError('Import Failed', err.message || 'Error occurred while importing records.');
     } finally {
       setIsLoading(false);
     }
@@ -511,35 +871,91 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
 
   return (
     <div className="modal-overlay" {...backdropCloseProps(onClose)}>
-      <div 
-        className="modal-card" 
-        style={{ maxWidth: '980px', width: '95%', maxHeight: '90vh', overflowY: 'auto' }}
-        onClick={e => e.stopPropagation()}
+      <div
+        className="modal-card"
+        style={{ maxWidth: '1020px', width: '95%', maxHeight: '90vh', overflowY: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="modal-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '18px' }}>
+        <div className="modal-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="metric-icon-badge blue" style={{ width: '32px', height: '32px' }}>
                 <UploadCloud size={18} />
               </span>
               <h2 className="modal-heading" style={{ margin: 0, fontSize: '19px', fontWeight: 800 }}>
-                Import External Bookings (OYO, OTA, CSV &amp; Excel)
+                Import {activeConfig.label} (CSV, Excel &amp; PDF)
               </h2>
-              {activeProp && (
+              {targetProp && (
                 <span style={{ fontSize: '11px', fontWeight: 800, background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', borderRadius: '6px', padding: '2px 8px' }}>
-                  {activeProp.propertyCode ? `[${activeProp.propertyCode}] ` : ''}{activeProp.firmName}
+                  {targetProp.propertyCode ? `[${targetProp.propertyCode}] ` : ''}{targetProp.firmName}
                 </span>
               )}
             </div>
             <p style={{ margin: '4px 0 0 40px', fontSize: '13px', color: 'var(--text-secondary)' }}>
-              Bulk import reservation lists exported from OYO, MakeMyTrip, Agoda, or custom spreadsheets.
+              Upload OYO, MakeMyTrip, Agoda, invoice, or expense exports in CSV, Excel (.xlsx), or PDF format with automatic Ref ID preservation.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} title="Close">
             <X size={18} />
           </button>
         </div>
+
+        {/* Target Property & Import Type Bar */}
+        {(allowTypeSwitch || canSwitchProperty) && !importResult && (
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            background: '#f8fafc',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid #e2e8f0',
+            marginBottom: '16px'
+          }}>
+            {allowTypeSwitch && (
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)', marginRight: '4px' }}>Import As:</span>
+                {Object.entries(ENTITY_CONFIG).map(([key, cfg]) => {
+                  const Icon = cfg.icon;
+                  const active = entityType === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={active ? 'btn-main' : 'btn-sub'}
+                      onClick={() => handleEntityTypeChange(key)}
+                      style={{ padding: '5px 12px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Icon size={13} /> {cfg.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {canSwitchProperty && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
+                <Building2 size={14} color="#4f46e5" />
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Target Property:</span>
+                <select
+                  className="form-select"
+                  value={effectiveFirmId}
+                  onChange={(e) => setTargetFirmId(e.target.value)}
+                  style={{ padding: '5px 10px', fontSize: '12px' }}
+                >
+                  {propertiesList.map((p) => (
+                    <option key={p.firmId} value={p.firmId}>
+                      {p.propertyCode ? `[${p.propertyCode}] ` : ''}{p.firmName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
 
         {parseError && (
           <div style={{
@@ -570,57 +986,31 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
               Import Completed Successfully!
             </h3>
             <p style={{ fontSize: '14px', color: 'var(--text-secondary)', marginTop: '8px' }}>
-              <strong>{importResult.importedCount}</strong> reservation(s) added to the property
-              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} duplicate booking(s) skipped)`}.
+              <strong>{importResult.importedCount}</strong> {importResult.entityLabel} added to{' '}
+              <strong>{targetProp?.firmName || 'the property'}</strong>
+              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} duplicate(s) skipped)`}.
             </p>
-            {importResult.importedCount > 0 && (
+            {entityType === 'bookings' && importResult.importedCount > 0 && (
               <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '8px', fontWeight: 600 }}>
                 In-House: {importResult.inHouseCount} &bull; Upcoming: {importResult.upcomingCount} &bull; Completed: {importResult.completedCount}
               </div>
             )}
 
             <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'center', gap: '12px' }}>
-              <button 
-                className="btn-main" 
+              <button
+                className="btn-main"
                 onClick={onClose}
                 style={{ padding: '10px 24px', fontSize: '14px' }}
               >
-                View Bookings Registry
+                Done
               </button>
             </div>
           </div>
         ) : (
           /* UPLOAD & PREVIEW WORKFLOW */
           <div>
-            {/* Top Toolbar: Template download & quick instructions */}
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              padding: '12px 16px',
-              background: '#f8fafc',
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid #e2e8f0',
-              marginBottom: '18px',
-              flexWrap: 'wrap',
-              gap: '10px'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--text-secondary)' }}>
-                <FileText size={15} color="#0284c7" />
-                <span>Need formatting reference? Download our pre-configured CSV template.</span>
-              </div>
-              <button
-                type="button"
-                className="btn-sub"
-                onClick={handleDownloadSampleTemplate}
-                style={{ padding: '6px 12px', fontSize: '12.5px', gap: '6px' }}
-              >
-                <Download size={14} color="#0284c7" /> Download Sample CSV Template
-              </button>
-            </div>
-
             {/* Dropzone Area */}
-            {!csvFile ? (
+            {!uploadedFile ? (
               <div
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
@@ -635,12 +1025,12 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                   transition: 'all 0.2s ease',
                   marginBottom: '20px'
                 }}
-                onClick={() => document.getElementById('csv-file-input').click()}
+                onClick={() => document.getElementById('import-data-file-input').click()}
               >
                 <input
                   type="file"
-                  id="csv-file-input"
-                  accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  id="import-data-file-input"
+                  accept=".csv,.xlsx,.xlsm,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const f = e.target.files[0];
@@ -662,10 +1052,10 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                   <UploadCloud size={28} color="#2563eb" />
                 </div>
                 <h4 style={{ margin: '0 0 6px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
-                  Click to select or drag & drop CSV or Excel (.xlsx) file here
+                  Click to select or drag &amp; drop CSV, Excel (.xlsx), or PDF report here
                 </h4>
                 <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
-                  Supports CSV and Excel (.xlsx) exports from OYO, MakeMyTrip, Agoda, Booking.com
+                  Automatically extracts table columns from OYO PDFs, OTA Excel sheets, and CSV exports
                 </p>
               </div>
             ) : (
@@ -678,16 +1068,18 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                 background: '#f0fdf4',
                 border: '1px solid #bbf7d0',
                 borderRadius: 'var(--radius-md)',
-                marginBottom: '18px'
+                marginBottom: '18px',
+                flexWrap: 'wrap',
+                gap: '10px'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <CheckCircle2 size={18} color="#16a34a" />
                   <div>
                     <span style={{ fontSize: '14px', fontWeight: 700, color: '#166534' }}>
-                      {csvFile.name}
+                      {uploadedFile.name}
                     </span>
                     <span style={{ fontSize: '12px', color: '#15803d', marginLeft: '10px' }}>
-                      ({parsedRows.length} rows parsed)
+                      {isParsing ? '(Extracting table columns...)' : `(${parsedRows.length} rows parsed, ${parsedHeaders.length} columns)`}
                     </span>
                   </div>
                 </div>
@@ -697,7 +1089,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                     type="button"
                     className="btn-sub"
                     style={{ fontSize: '12px', padding: '5px 10px' }}
-                    onClick={() => setShowMappingConfig(prev => !prev)}
+                    onClick={() => setShowMappingConfig((prev) => !prev)}
                   >
                     <RefreshCw size={13} /> {showMappingConfig ? 'Hide Column Mapping' : 'Adjust Column Mapping'}
                   </button>
@@ -706,7 +1098,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                     className="btn-sub"
                     style={{ fontSize: '12px', padding: '5px 10px', color: '#dc2626' }}
                     onClick={() => {
-                      setCsvFile(null);
+                      setUploadedFile(null);
                       setParsedHeaders([]);
                       setParsedRows([]);
                       setColumnMapping({});
@@ -721,7 +1113,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
             )}
 
             {/* COLUMN MAPPING OVERRIDE PANEL */}
-            {csvFile && showMappingConfig && (
+            {uploadedFile && showMappingConfig && (
               <div style={{
                 background: '#f8fafc',
                 border: '1px solid #e2e8f0',
@@ -730,26 +1122,14 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                 marginBottom: '18px'
               }}>
                 <div style={{ fontSize: '13px', fontWeight: 700, color: '#1e293b', marginBottom: '10px' }}>
-                  Map CSV Columns to System Fields:
+                  Map File Columns to {activeConfig.label} Fields:
                 </div>
                 <div style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
                   gap: '10px'
                 }}>
-                  {[
-                    { key: 'bookingId', label: 'Booking Ref ID' },
-                    { key: 'guestName', label: 'Guest Name *' },
-                    { key: 'phone', label: 'Phone Number' },
-                    { key: 'email', label: 'Email' },
-                    { key: 'room', label: 'Suite / Room No' },
-                    { key: 'checkIn', label: 'Check-in Date *' },
-                    { key: 'checkOut', label: 'Check-out Date *' },
-                    { key: 'amountPaid', label: 'Amount Paid' },
-                    { key: 'paidVia', label: 'Payment Mode' },
-                    { key: 'bookingType', label: 'Channel / Source' },
-                    { key: 'guestCount', label: 'Guest Count' }
-                  ].map(({ key, label }) => (
+                  {activeConfig.fields.map(({ key, label }) => (
                     <div key={key}>
                       <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: '3px' }}>
                         {label}
@@ -758,10 +1138,10 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                         className="form-select"
                         style={{ fontSize: '12px', padding: '4px 8px', width: '100%' }}
                         value={columnMapping[key] || ''}
-                        onChange={(e) => setColumnMapping(prev => ({ ...prev, [key]: e.target.value }))}
+                        onChange={(e) => setColumnMapping((prev) => ({ ...prev, [key]: e.target.value }))}
                       >
                         <option value="">(None / Skip)</option>
-                        {parsedHeaders.map(h => (
+                        {parsedHeaders.map((h) => (
                           <option key={h} value={h}>{h}</option>
                         ))}
                       </select>
@@ -772,7 +1152,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
             )}
 
             {/* LIVE PREVIEW TABLE */}
-            {csvFile && parsedRows.length > 0 && (
+            {uploadedFile && parsedRows.length > 0 && (
               <div>
                 <div style={{
                   display: 'flex',
@@ -781,7 +1161,7 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                   marginBottom: '10px'
                 }}>
                   <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#0f172a' }}>
-                    Previewing {mappedRecords.length} Records:
+                    Previewing {mappedRecords.length} {activeConfig.label} Records:
                     <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 600, color: '#16a34a' }}>
                       ● {validCount} Ready to Import
                     </span>
@@ -800,92 +1180,167 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                   borderRadius: 'var(--radius-md)',
                   marginBottom: '20px'
                 }}>
-                  <table className="table" style={{ margin: 0, fontSize: '12.5px' }}>
-                    <thead>
-                      <tr style={{ background: '#f8fafc', position: 'sticky', top: 0, zIndex: 1 }}>
-                        <th style={{ padding: '8px 12px' }}>Status</th>
-                        <th style={{ padding: '8px 12px' }}>Ref ID</th>
-                        <th style={{ padding: '8px 12px' }}>Guest</th>
-                        <th style={{ padding: '8px 12px' }}>Contact</th>
-                        <th style={{ padding: '8px 12px' }}>Room</th>
-                        <th style={{ padding: '8px 12px' }}>Check-in</th>
-                        <th style={{ padding: '8px 12px' }}>Check-out</th>
-                        <th style={{ padding: '8px 12px' }}>Amount</th>
-                        <th style={{ padding: '8px 12px' }}>Source</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {mappedRecords.map((r, i) => (
-                        <tr 
-                          key={i} 
-                          style={{
-                            background: r.isDuplicate ? '#fffbeb' : '#ffffff',
-                            opacity: r.isDuplicate ? 0.65 : 1
-                          }}
-                        >
-                          <td style={{ padding: '8px 12px' }}>
-                            {r.isDuplicate ? (
-                              <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
-                                Duplicate
-                              </span>
-                            ) : (
+                  {entityType === 'bills' ? (
+                    <table className="table" style={{ margin: 0, fontSize: '12.5px' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', position: 'sticky', top: 0, zIndex: 1 }}>
+                          <th style={{ padding: '8px 12px' }}>Status</th>
+                          <th style={{ padding: '8px 12px' }}>Bill No / Ref ID</th>
+                          <th style={{ padding: '8px 12px' }}>Booking Ref</th>
+                          <th style={{ padding: '8px 12px' }}>Guest</th>
+                          <th style={{ padding: '8px 12px' }}>Room</th>
+                          <th style={{ padding: '8px 12px' }}>Date</th>
+                          <th style={{ padding: '8px 12px' }}>Room Charge</th>
+                          <th style={{ padding: '8px 12px' }}>Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mappedRecords.map((r, i) => (
+                          <tr key={i} style={{ background: r.isDuplicate ? '#fffbeb' : '#ffffff', opacity: r.isDuplicate ? 0.65 : 1 }}>
+                            <td style={{ padding: '8px 12px' }}>
                               <span style={{
-                                fontSize: '10px',
+                                fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px',
+                                background: r.isDuplicate ? '#fef3c7' : '#ecfdf5',
+                                color: r.isDuplicate ? '#b45309' : '#047857'
+                              }}>
+                                {r.isDuplicate ? 'Duplicate' : 'Ready'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{r.billNumber}</td>
+                            <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>{r.bookingId || '—'}</td>
+                            <td style={{ padding: '8px 12px', fontWeight: 600 }}>{r.guestName}</td>
+                            <td style={{ padding: '8px 12px' }}>{r.roomNo}</td>
+                            <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>{formatDate(r.date)}</td>
+                            <td style={{ padding: '8px 12px' }}>{formatCurrency(r.roomCharge)}</td>
+                            <td style={{ padding: '8px 12px', fontWeight: 700 }}>{formatCurrency(r.total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : entityType === 'expenses' ? (
+                    <table className="table" style={{ margin: 0, fontSize: '12.5px' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', position: 'sticky', top: 0, zIndex: 1 }}>
+                          <th style={{ padding: '8px 12px' }}>Status</th>
+                          <th style={{ padding: '8px 12px' }}>Ref ID</th>
+                          <th style={{ padding: '8px 12px' }}>Date</th>
+                          <th style={{ padding: '8px 12px' }}>Category</th>
+                          <th style={{ padding: '8px 12px' }}>Description</th>
+                          <th style={{ padding: '8px 12px' }}>Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mappedRecords.map((r, i) => (
+                          <tr key={i} style={{ background: r.isDuplicate ? '#fffbeb' : '#ffffff', opacity: r.isDuplicate ? 0.65 : 1 }}>
+                            <td style={{ padding: '8px 12px' }}>
+                              <span style={{
+                                fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px',
+                                background: r.isDuplicate ? '#fef3c7' : '#ecfdf5',
+                                color: r.isDuplicate ? '#b45309' : '#047857'
+                              }}>
+                                {r.isDuplicate ? 'Duplicate' : 'Ready'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{r.refId}</td>
+                            <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>{formatDate(r.date)}</td>
+                            <td style={{ padding: '8px 12px', fontWeight: 600 }}>{r.category}</td>
+                            <td style={{ padding: '8px 12px' }}>{r.description}</td>
+                            <td style={{ padding: '8px 12px', fontWeight: 700 }}>{formatCurrency(r.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <table className="table" style={{ margin: 0, fontSize: '12.5px' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', position: 'sticky', top: 0, zIndex: 1 }}>
+                          <th style={{ padding: '8px 12px' }}>Status</th>
+                          <th style={{ padding: '8px 12px' }}>Ref ID</th>
+                          <th style={{ padding: '8px 12px' }}>Guest</th>
+                          <th style={{ padding: '8px 12px' }}>Room</th>
+                          <th style={{ padding: '8px 12px' }}>Check-in</th>
+                          <th style={{ padding: '8px 12px' }}>Check-out</th>
+                          <th style={{ padding: '8px 12px' }}>Total</th>
+                          <th style={{ padding: '8px 12px' }}>Paid</th>
+                          <th style={{ padding: '8px 12px' }}>Source</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mappedRecords.map((r, i) => (
+                          <tr
+                            key={i}
+                            style={{
+                              background: r.isDuplicate ? '#fffbeb' : '#ffffff',
+                              opacity: r.isDuplicate ? 0.65 : 1
+                            }}
+                          >
+                            <td style={{ padding: '8px 12px' }}>
+                              {r.isDuplicate ? (
+                                <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
+                                  Duplicate
+                                </span>
+                              ) : (
+                                <span style={{
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  background: r.stayCategory === 'In-House' ? '#ecfdf5' : r.stayCategory === 'Completed' ? '#f5f3ff' : '#eff6ff',
+                                  color: r.stayCategory === 'In-House' ? '#047857' : r.stayCategory === 'Completed' ? '#7c3aed' : '#2563eb'
+                                }}>
+                                  {r.stayCategory}
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                              {r.manualId}
+                            </td>
+                            <td style={{ padding: '8px 12px', fontWeight: 600 }}>
+                              {r.guestName}
+                            </td>
+                            <td style={{ padding: '8px 12px' }}>
+                              {r.isRoomValid ? (
+                                <span style={{ fontWeight: 700, color: '#047857' }}>
+                                  Suite {r.room}
+                                </span>
+                              ) : (
+                                <span style={{ color: '#64748b', fontSize: '11px' }} title="Room will be assigned on front-desk arrival">
+                                  Unallotted
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>
+                              {formatDate(r.checkIn)}
+                            </td>
+                            <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>
+                              {formatDate(r.checkOut)}
+                            </td>
+                            <td style={{ padding: '8px 12px', fontWeight: 700 }}>
+                              {formatCurrency(r.totalAmount)}
+                            </td>
+                            <td style={{ padding: '8px 12px' }}>
+                              <div style={{ fontWeight: 700 }}>{formatCurrency(r.amountPaid)}</div>
+                              <div style={{ fontSize: '10px', color: r.paymentBadge === 'Fully Paid' ? '#047857' : (r.paymentBadge === 'Partially Paid' ? '#7c3aed' : '#dc2626'), fontWeight: 700 }}>
+                                {r.paymentBadge}
+                              </div>
+                            </td>
+                            <td style={{ padding: '8px 12px' }}>
+                              <span style={{
+                                fontSize: '11px',
                                 fontWeight: 800,
                                 padding: '2px 6px',
                                 borderRadius: '4px',
-                                background: r.stayCategory === 'In-House' ? '#ecfdf5' : r.stayCategory === 'Completed' ? '#f5f3ff' : '#eff6ff',
-                                color: r.stayCategory === 'In-House' ? '#047857' : r.stayCategory === 'Completed' ? '#7c3aed' : '#2563eb'
+                                background: '#f1f5f9',
+                                color: '#334155'
                               }}>
-                                {r.stayCategory}
+                                {r.bookingType}
                               </span>
-                            )}
-                          </td>
-                          <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-                            {r.manualId}
-                          </td>
-                          <td style={{ padding: '8px 12px', fontWeight: 600 }}>
-                            {r.guestName}
-                          </td>
-                          <td style={{ padding: '8px 12px', color: 'var(--text-secondary)' }}>
-                            {r.phone || '—'}
-                          </td>
-                          <td style={{ padding: '8px 12px' }}>
-                            {r.isRoomValid ? (
-                              <span style={{ fontWeight: 700, color: '#047857' }}>
-                                Suite {r.room}
-                              </span>
-                            ) : (
-                              <span style={{ color: '#64748b', fontSize: '11px' }} title="Room will be assigned on front-desk arrival">
-                                Unallotted
-                              </span>
-                            )}
-                          </td>
-                          <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>
-                            {formatDate(r.checkIn)}
-                          </td>
-                          <td style={{ padding: '8px 12px', whiteSpace: 'nowrap' }}>
-                            {formatDate(r.checkOut)}
-                          </td>
-                          <td style={{ padding: '8px 12px', fontWeight: 700 }}>
-                            {formatCurrency(r.amountPaid)}
-                          </td>
-                          <td style={{ padding: '8px 12px' }}>
-                            <span style={{
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              padding: '2px 6px',
-                              borderRadius: '4px',
-                              background: '#f1f5f9',
-                              color: '#334155'
-                            }}>
-                              {r.bookingType}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
 
                 {/* Footer Actions */}
@@ -903,13 +1358,13 @@ export const ImportBookingsModal = ({ onClose, onImported }) => {
                     className="btn-main"
                     onClick={handleExecuteImport}
                     disabled={isLoading || validCount === 0 || !isRegisterOpen}
-                    title={!isRegisterOpen ? 'Shift Register is Closed' : 'Import verified bookings'}
+                    title={!isRegisterOpen ? 'Shift Register is Closed' : `Import ${activeConfig.label.toLowerCase()}`}
                     style={{ padding: '10px 22px' }}
                   >
                     {isLoading ? (
-                      'Importing Bookings...'
+                      `Importing ${activeConfig.label}...`
                     ) : (
-                      <>Import {validCount} Bookings <ArrowRight size={16} /></>
+                      <>Import {validCount} {activeConfig.label} <ArrowRight size={16} /></>
                     )}
                   </button>
                 </div>

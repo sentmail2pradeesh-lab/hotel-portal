@@ -3,7 +3,7 @@ import json
 import hmac
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Header, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Header, BackgroundTasks, UploadFile, File
 from sqlalchemy.orm import Session
 import jwt
 
@@ -21,6 +21,7 @@ from backend.app.core.security import get_current_property, confidential_booking
 from backend.app.core.formatters import format_booking_response, format_bill_response
 from backend.app.services.audit_service import log_audit_event
 from backend.app.services.event_bus import broadcast_sync
+from backend.app.services.pdf_parser import extract_pdf_table
 from backend import backup_service
 
 router = APIRouter(tags=["System & Operations"])
@@ -313,5 +314,24 @@ def run_night_audit(
         "reconciledStays": reconciled_count,
         "message": f"Night audit completed. {reconciled_count} overdue stay(s) reconciled."
     }
+
+@router.post("/import/parse-pdf")
+async def parse_import_pdf(
+    file: UploadFile = File(...),
+    current_user: PropertyAccount = Depends(get_current_property)
+):
+    """Extract clean, column-aligned tables from uploaded PDF reports (OYO, OTA, Bills, Expenses)."""
+    if not file or not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .pdf file.")
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF file exceeds the 10 MB limit.")
+    try:
+        result = extract_pdf_table(raw_bytes)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Unable to read PDF table: {exc}")
+    return result
 
 

@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import PropertyAccount, BillModel, BookingModel
-from backend.schemas import BillCreate, BillUpdate, BillResponse
+from backend.schemas import (
+    BillCreate, BillUpdate, BillResponse,
+    BillBulkImportRequest, BillBulkImportResponse
+)
 from backend.app.core.security import get_current_property, confidential_access_allowed
 from backend.app.core.formatters import format_bill_response
 from backend.app.services.event_bus import broadcast_sync
@@ -75,6 +78,92 @@ def create_bill(
     broadcast_sync(current_user.firm_id, "BILL_UPDATED", {"id": new_b.id})
 
     return format_bill_response(new_b, current_user.firm_name)
+
+@router.post("/bulk-import", response_model=BillBulkImportResponse)
+def bulk_import_bills(
+    req: BillBulkImportRequest,
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    if not req.bills:
+        return BillBulkImportResponse(
+            success=True,
+            importedCount=0,
+            skippedDuplicatesCount=0,
+            importedBills=[]
+        )
+
+    existing_bills = db.query(BillModel).filter(BillModel.firm_id == current_user.firm_id).all()
+    existing_refs = set()
+    for b in existing_bills:
+        if b.bill_number:
+            existing_refs.add(b.bill_number.strip().lower())
+        if b.id:
+            existing_refs.add(b.id.strip().lower())
+
+    all_bill_ids = set(row[0] for row in db.query(BillModel.id).all() if row[0])
+    year_str = datetime.now().strftime("%Y")
+    seq_base = len(existing_bills) + 1
+    imported_list = []
+    skipped_count = 0
+
+    for item in req.bills:
+        clean_ref = (item.billNumber or "").strip()[:128]
+        if clean_ref and clean_ref.lower() in existing_refs:
+            skipped_count += 1
+            continue
+
+        bill_id = f"BILL-{int(uuid.uuid4().int % 90000 + 1000)}"
+        while bill_id in all_bill_ids:
+            bill_id = f"BILL-{int(uuid.uuid4().int % 90000 + 1000)}"
+        all_bill_ids.add(bill_id)
+
+        bill_num = clean_ref if clean_ref else f"BILL-{year_str}-{seq_base:04d}"
+        seq_base += 1
+        existing_refs.add(bill_num.lower())
+
+        clean_addons = []
+        addon_sum = 0.0
+        for ad in (item.addOns or []):
+            if isinstance(ad, dict):
+                ad_amt = max(0.0, float(ad.get("amount") or 0.0))
+                ad_name = str(ad.get("name") or "Add-on").strip()
+                if ad_name or ad_amt > 0:
+                    clean_addons.append({"id": ad.get("id") or f"item_{uuid.uuid4().hex[:6]}", "name": ad_name or "Other Charges", "amount": ad_amt})
+                    addon_sum += ad_amt
+
+        rm_charge = max(0.0, float(item.roomCharge or 0.0))
+        tot_amt = max(0.0, float(item.total or 0.0))
+        if tot_amt <= 0 and (rm_charge > 0 or addon_sum > 0):
+            tot_amt = rm_charge + addon_sum
+        elif rm_charge <= 0 and tot_amt > 0 and addon_sum < tot_amt:
+            rm_charge = max(0.0, tot_amt - addon_sum)
+
+        new_b = BillModel(
+            id=bill_id,
+            firm_id=current_user.firm_id,
+            booking_id=(item.bookingId or "").strip()[:128] or None,
+            bill_number=bill_num,
+            property_name=(item.propertyName or "").strip()[:255] or current_user.firm_name,
+            folio_type=(item.folioType or "").strip()[:100] or "Folio A (Master / Room Tariff)",
+            guest_name=(item.guestName or "Guest").strip()[:255],
+            room_no=(item.roomNo or "N/A").strip()[:64],
+            room_charge=rm_charge,
+            add_ons=json.dumps(clean_addons),
+            total=tot_amt,
+            date=(item.date or datetime.now().strftime("%Y-%m-%d")).strip()[:50]
+        )
+        db.add(new_b)
+        imported_list.append(format_bill_response(new_b, current_user.firm_name))
+
+    db.commit()
+    broadcast_sync(current_user.firm_id, "BILL_UPDATED", {"imported": len(imported_list)})
+    return BillBulkImportResponse(
+        success=True,
+        importedCount=len(imported_list),
+        skippedDuplicatesCount=skipped_count,
+        importedBills=imported_list
+    )
 
 @router.put("/{bill_id}", response_model=BillResponse)
 def update_bill(

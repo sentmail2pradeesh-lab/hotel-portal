@@ -404,11 +404,42 @@ export const api = {
     }, 2, 'Failed to create booking.');
   },
 
-  async bulkImportBookings(bookingsList) {
+  async bulkImportBookings(bookingsList, firmId = null) {
     return await apiFetch('/bookings/bulk-import', {
       method: 'POST',
-      body: JSON.stringify({ bookings: bookingsList })
+      body: JSON.stringify({ bookings: bookingsList }),
+      ...propertyHeaderOptions(firmId)
     }, 2, 'Failed to import external bookings.');
+  },
+
+  async bulkImportBills(billsList, firmId = null) {
+    return await apiFetch('/bills/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify({ bills: billsList }),
+      ...propertyHeaderOptions(firmId)
+    }, 2, 'Failed to import bills.');
+  },
+
+  async bulkImportExpenses(expensesList, firmId = null) {
+    return await apiFetch('/expenses/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify({ expenses: expensesList }),
+      ...propertyHeaderOptions(firmId)
+    }, 2, 'Failed to import expenses.');
+  },
+
+  async parseImportPdf(file, firmId = null) {
+    const form = new FormData();
+    form.append('file', file);
+    const headers = { ...getAuthHeaders() };
+    delete headers['Content-Type'];
+    if (firmId) headers['X-Property-ID'] = firmId;
+    const res = await fetchWithRetry(`${API_BASE_URL}/import/parse-pdf`, {
+      method: 'POST',
+      headers,
+      body: form
+    }, 1, 1500, 45000);
+    return await parseJsonResponse(res, 'Failed to extract table from PDF file.');
   },
 
   async updateBooking(bookingId, updatedFields, firmId = null) {

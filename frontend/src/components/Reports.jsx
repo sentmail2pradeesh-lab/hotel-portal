@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useHotel } from '../context/HotelContext';
 import { api } from '../services/api';
 import { PageHeaderActions } from './PageHeaderActions';
+import { ImportBookingsModal } from './ImportBookingsModal';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { exportToCSV, formatCurrency, localDateStr } from '../utils/formatters';
-import { showSuccess } from '../utils/toast';
+import { showSuccess, showWarning } from '../utils/toast';
 import {
   Download, BookOpen, FileText, Receipt, AlertCircle, Building2, Layers,
-  Plus, Check, MoreHorizontal, ChevronLeft, ChevronRight, Copy, RefreshCw
+  Plus, Check, MoreHorizontal, ChevronLeft, ChevronRight, Copy, RefreshCw, UploadCloud
 } from 'lucide-react';
 
 // Dates are compared as YYYY-MM-DD strings, which sort correctly
@@ -24,8 +25,8 @@ const REPORTS = {
     select: (items) => items.filter((b) => !b.isHidden && !['Draft', 'Cancelled'].includes(b.status)),
     amountOf: (b) => parseFloat(b.totalAmount) || 0,
     balanceOf: (b) => (parseFloat(b.totalAmount) || 0) - (parseFloat(b.amountPaid) || 0),
-    headers: ['Booking ID', 'Guest', 'Phone', 'Room', 'Check-in', 'Check-out', 'Status', 'Booking Type', 'Total (INR)', 'Paid (INR)', 'Payment Status', 'Paid Via'],
-    row: (b) => [b.id, b.guestName, b.phone, b.room, dayOf(b.checkIn), dayOf(b.checkOut), b.status, b.bookingType, b.totalAmount, b.amountPaid, b.paymentStatus, b.paidVia],
+    headers: ['ASZ ID', 'Ref ID', 'Guest', 'Phone', 'Room', 'Check-in', 'Check-out', 'Status', 'Booking Type', 'Total (INR)', 'Paid (INR)', 'Payment Status', 'Paid Via'],
+    row: (b) => [b.id, b.manualId || b.id, b.guestName, b.phone, b.room, dayOf(b.checkIn), dayOf(b.checkOut), b.status, b.bookingType, b.totalAmount, b.amountPaid, b.paymentStatus, b.paidVia],
   },
   bills: {
     label: 'Bills & add-ons',
@@ -34,8 +35,8 @@ const REPORTS = {
     dateOf: (b) => b.date,
     select: (items) => items,
     amountOf: (b) => parseFloat(b.total) || 0,
-    headers: ['Bill No', 'Bill ID', 'Date', 'Guest', 'Room', 'Room Charge (INR)', 'Total (INR)'],
-    row: (b) => [b.billNumber || b.id, b.id, dayOf(b.date), b.guestName, b.roomNo, b.roomCharge, b.total],
+    headers: ['Bill No / Ref ID', 'Bill ID', 'Booking Ref', 'Date', 'Guest', 'Room', 'Room Charge (INR)', 'Total (INR)'],
+    row: (b) => [b.billNumber || b.id, b.id, b.bookingId || '—', dayOf(b.date), b.guestName, b.roomNo, b.roomCharge, b.total],
   },
   expenses: {
     label: 'Daily expenses',
@@ -44,7 +45,7 @@ const REPORTS = {
     dateOf: (e) => e.date,
     select: (items) => items,
     amountOf: (e) => parseFloat(e.amount) || 0,
-    headers: ['Date', 'Expense ID', 'Category', 'Description', 'Amount (INR)'],
+    headers: ['Date', 'Ref / Expense ID', 'Category', 'Description', 'Amount (INR)'],
     row: (e) => [dayOf(e.date), e.id, e.category, e.description, e.amount],
   },
 };
@@ -94,8 +95,9 @@ const SelectMark = ({ selected, color = '#f59e0b' }) => (
 );
 
 export const Reports = () => {
-  const { bookings, bills, expenses, propertiesList = [], activePropertyId, isSuperAdmin, isAdmin } = useHotel();
+  const { bookings, bills, expenses, propertiesList = [], activePropertyId, isSuperAdmin, isAdmin, isRegisterOpen } = useHotel();
   const [reportType, setReportType] = useState('bookings');
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [fromDate, setFromDate] = useState(() => `${localDateStr().slice(0, 8)}01`);
   const [toDate, setToDate] = useState(() => localDateStr());
   // Properties are all selected by default; this list holds the ones the user unticked
@@ -241,10 +243,27 @@ export const Reports = () => {
         <div>
           <h1 className="page-heading">Reports</h1>
           <p className="page-subheading">
-            Export bookings, bills and expenses for a date range. Each report is downloaded and saved to Dropbox.
+            Import or export bookings, bills and expenses in CSV, Excel, or PDF format. Reports are saved to Dropbox.
           </p>
         </div>
-        <PageHeaderActions />
+        <PageHeaderActions>
+          <button
+            type="button"
+            className="btn-sub"
+            disabled={!isRegisterOpen}
+            onClick={() => {
+              if (!isRegisterOpen) {
+                showWarning('Shift Register Closed', 'Please open shift register to import report data.');
+                return;
+              }
+              setIsImportModalOpen(true);
+            }}
+            style={{ height: '44px', padding: '0 14px', fontSize: '13px', gap: '6px' }}
+            title={isRegisterOpen ? `Import ${report.label} from CSV, Excel, or PDF` : 'Shift Register is Closed'}
+          >
+            <UploadCloud size={16} color="#0284c7" /> Import {report.label} (CSV / Excel / PDF)
+          </button>
+        </PageHeaderActions>
       </div>
 
       <div style={{ marginBottom: '16px' }}>
@@ -594,9 +613,14 @@ export const Reports = () => {
                         </button>
                         {menuOpen && (
                           <>
-                            <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText(item.id, 'ID copied')}>
+                            <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText(item.id, 'ASZ / System ID copied')}>
                               <Copy size={12} /> Copy ID
                             </button>
+                            {item.manualId && item.manualId !== item.id && (
+                              <button type="button" className="btn-sub" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => copyText(item.manualId, 'Ref ID copied')}>
+                                <Copy size={12} /> Copy Ref ID
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn-sub"
@@ -646,6 +670,17 @@ export const Reports = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {isImportModalOpen && (
+        <ImportBookingsModal
+          initialEntityType={reportType}
+          allowTypeSwitch
+          onClose={() => setIsImportModalOpen(false)}
+          onImported={() => {
+            if (hasAllAccess) fetchReportRecords();
+          }}
+        />
       )}
     </div>
   );
