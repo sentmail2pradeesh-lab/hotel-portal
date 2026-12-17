@@ -121,7 +121,8 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
     setError('');
     setSuccessData(null);
 
-    if (!effectivePropertyId) {
+    const isAdminRoleSelected = isSuperAdmin && role === 'Admin';
+    if (!isAdminRoleSelected && !effectivePropertyId) {
       setError('Please select a property to assign.');
       return;
     }
@@ -159,7 +160,8 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
     setLoading(true);
     try {
       const effectiveRole = isSuperAdmin ? role : 'Manager';
-      const res = await createManager(name.trim(), email.trim(), effectivePropertyId, tempPassword.trim(), effectiveRole);
+      const targetPropertyId = effectiveRole === 'Admin' ? 'all' : effectivePropertyId;
+      const res = await createManager(name.trim(), email.trim(), targetPropertyId, tempPassword.trim(), effectiveRole);
       if (res.success) {
         setSuccessData({
           ...res.manager,
@@ -438,32 +440,48 @@ Login Portal: ${loginUrl}
                   </div>
                 )}
 
-                {/* Property Dropdown */}
-                <div className="form-group">
-                  <label className="form-label">
-                    Assign Primary Property <span style={{ color: '#e11d48' }}>*</span>
-                  </label>
-                  <div className="input-icon-wrapper">
-                    <Building2 size={16} className="input-icon" />
-                    <select
-                      className="form-input icon-padded"
-                      value={effectivePropertyId}
-                      onChange={(e) => setSelectedPropertyId(e.target.value)}
-                      required
-                    >
-                      {propertiesList.map((p) => (
-                        <option key={p.firmId} value={p.firmId}>
-                          {p.propertyCode ? `[${p.propertyCode}] ` : ''}{p.firmName}
-                        </option>
-                      ))}
-                    </select>
+                {/* Property Dropdown (Managers & Staff only — Admins oversee all properties) */}
+                {!(isSuperAdmin && role === 'Admin') ? (
+                  <div className="form-group">
+                    <label className="form-label">
+                      Assign Primary Property <span style={{ color: '#e11d48' }}>*</span>
+                    </label>
+                    <div className="input-icon-wrapper">
+                      <Building2 size={16} className="input-icon" />
+                      <select
+                        className="form-input icon-padded"
+                        value={effectivePropertyId}
+                        onChange={(e) => setSelectedPropertyId(e.target.value)}
+                        required
+                      >
+                        {propertiesList.map((p) => (
+                          <option key={p.firmId} value={p.firmId}>
+                            {p.propertyCode ? `[${p.propertyCode}] ` : ''}{p.firmName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      The manager will operate this hotel dashboard upon signing in.
+                    </span>
                   </div>
-                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    {role === 'Admin' 
-                      ? 'Admins can manage all properties, starting with this primary property.' 
-                      : 'The manager will operate this hotel dashboard upon signing in.'}
-                  </span>
-                </div>
+                ) : (
+                  <div style={{
+                    background: '#eef2ff',
+                    border: '1px solid #c7d2fe',
+                    borderRadius: 'var(--radius-md)',
+                    padding: '10px 12px',
+                    fontSize: '12px',
+                    color: '#3730a3',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}>
+                    <Building2 size={15} color="#4f46e5" style={{ flexShrink: 0 }} />
+                    <span>All Properties Access — Admin accounts automatically manage all properties across the system.</span>
+                  </div>
+                )}
 
                 {staffSaved && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '10px 12px', borderRadius: 'var(--radius-md)', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', fontSize: '13px', fontWeight: 600 }}>
@@ -565,7 +583,7 @@ Login Portal: ${loginUrl}
                   <button
                     type="submit"
                     className="btn-main"
-                    disabled={loading || propertiesList.length === 0}
+                    disabled={loading || (!(isSuperAdmin && role === 'Admin') && propertiesList.length === 0)}
                     style={{ flex: 1, padding: '12px', fontSize: '14px' }}
                   >
                     {loading

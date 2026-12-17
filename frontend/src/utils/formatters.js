@@ -139,6 +139,21 @@ export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, buffer
   return currentStatus || 'Upcoming';
 };
 
+export const getWhatsAppUrl = (phone) => {
+  if (!phone) return null;
+  const trimmed = String(phone).trim();
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+  if (!trimmed.startsWith('+')) {
+    if (digits.length === 11 && digits.startsWith('0')) {
+      digits = `91${digits.slice(1)}`;
+    } else if (digits.length === 10) {
+      digits = `91${digits}`;
+    }
+  }
+  return `https://wa.me/${digits}`;
+};
+
 export const calculateNights = (checkInStr, checkOutStr) => {
   if (!checkInStr || !checkOutStr) return 1;
   try {

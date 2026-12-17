@@ -3,7 +3,7 @@ import { api } from '../services/api';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { useHotel } from '../context/HotelContext';
-import { localDateStr, formatCurrency, formatDate, confirmDouble, calculateNights, getAutoStayStatus } from '../utils/formatters';
+import { localDateStr, formatCurrency, formatDate, confirmDouble, calculateNights, getAutoStayStatus, getWhatsAppUrl } from '../utils/formatters';
 import { IDCardViewerModal } from './IDCardViewerModal';
 import { EarlyCheckoutModal } from './EarlyCheckoutModal';
 import { BillInvoiceModal } from './BillInvoiceModal';
@@ -14,7 +14,7 @@ import { ImportBookingsModal } from './ImportBookingsModal';
 import {
   Plus, Search, Trash2, Edit2, CheckCircle2, BedDouble, PhoneCall,
   Clock, LogIn, LogOut, FileText, UserCheck, Mail, EyeOff, Calendar, Filter,
-  Users, ShieldCheck, AlertCircle, UploadCloud, X
+  Users, ShieldCheck, AlertCircle, UploadCloud, X, MessageCircle
 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
@@ -352,11 +352,24 @@ export const Bookings = () => {
 
                   {/* Contact Details */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                    {b.phone && (
-                      <a href={`tel:${b.phone}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#2563eb', textDecoration: 'none', fontWeight: 600 }}>
-                        <PhoneCall size={12} /> {b.phone}
-                      </a>
-                    )}
+                    {b.phone && (() => {
+                      const waUrl = getWhatsAppUrl(b.phone);
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#16a34a', textDecoration: 'none', fontWeight: 600 }}
+                          title={`Open WhatsApp chat with ${b.guestName || b.phone}`}
+                        >
+                          <MessageCircle size={12} /> {b.phone}
+                        </a>
+                      ) : (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                          <PhoneCall size={12} /> {b.phone}
+                        </span>
+                      );
+                    })()}
                     {b.email && (
                       <a href={`mailto:${b.email}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--text-muted)', textDecoration: 'none' }}>
                         <Mail size={12} /> {b.email}

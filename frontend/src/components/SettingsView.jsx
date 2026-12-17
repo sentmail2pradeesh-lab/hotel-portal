@@ -2054,7 +2054,7 @@ Login Portal: ${loginUrl}
                 style={{ padding: '6px 12px', fontSize: '12px' }}
               >
                 {activeProperty?.propertyCode ? `[${activeProperty.propertyCode}] ` : ''}
-                {activeProperty?.firmName || 'Selected Property'} ({staffList.filter(m => m.propertyId === activePropertyId).length})
+                {activeProperty?.firmName || 'Selected Property'} ({staffList.filter(m => m.propertyId === activePropertyId || (m.role === 'Admin' && !m.propertyId)).length})
               </button>
               <button
                 type="button"
@@ -2087,7 +2087,7 @@ Login Portal: ${loginUrl}
             {(() => {
               const filteredStaffList = vaultScope === 'all'
                 ? staffList
-                : staffList.filter(m => m.propertyId === activePropertyId);
+                : staffList.filter(m => m.propertyId === activePropertyId || (m.role === 'Admin' && !m.propertyId));
 
               if (staffLoading) {
                 return (
