@@ -101,7 +101,7 @@ const AppContent = () => {
             <Route path="/expenses" element={<FeatureRoute feature="expenses"><Expenses /></FeatureRoute>} />
             <Route path="/bills" element={<FeatureRoute feature="bills"><Bills /></FeatureRoute>} />
             <Route path="/guest-ids" element={<FeatureRoute feature="guest_ids"><GuestIDCards /></FeatureRoute>} />
-            <Route path="/reports" element={<FeatureRoute feature="reports"><Reports /></FeatureRoute>} />
+            <Route path="/reports" element={<Reports />} />
             <Route path="/settings" element={<SettingsView />} />
             <Route path="*" element={<Navigate to="/overview" replace />} />
           </Routes>

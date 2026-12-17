@@ -56,7 +56,7 @@ DEFAULT_MANAGER_FEATURES = {
     "guest_ids": True,
     "expenses": False,
     "bills": False,
-    "reports": False,
+    "reports": True,
     "edit_rooms": False,
     "shift_register": False
 }

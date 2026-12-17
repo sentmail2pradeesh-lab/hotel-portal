@@ -227,14 +227,12 @@ export const CommandPalette = () => {
                 </Command.Item>
               )}
 
-              {canAccess('reports') && (
-                <Command.Item onSelect={() => handleSelectTab('reports')} className="cmd-item">
-                  <div className="cmd-item-icon">
-                    <Download size={16} />
-                  </div>
-                  <span className="cmd-item-title">Reports & Export Data</span>
-                </Command.Item>
-              )}
+              <Command.Item onSelect={() => handleSelectTab('reports')} className="cmd-item">
+                <div className="cmd-item-icon">
+                  <Download size={16} />
+                </div>
+                <span className="cmd-item-title">Reports & Export Data</span>
+              </Command.Item>
 
               <Command.Item onSelect={() => handleSelectTab('settings')} className="cmd-item">
                 <div className="cmd-item-icon">

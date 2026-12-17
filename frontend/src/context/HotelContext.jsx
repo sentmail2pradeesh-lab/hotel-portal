@@ -63,7 +63,7 @@ export const HotelProvider = ({ children }) => {
   const [roomsDetails, setRoomsDetails] = useState([]);
   const [featureToggles, setFeatureToggles] = useState({
     Admin: { bookings: true, expenses: true, bills: true, guest_ids: true, reports: true, edit_rooms: true, shift_register: true },
-    Manager: { bookings: true, guest_ids: true, expenses: false, bills: false, reports: false, edit_rooms: false, shift_register: false }
+    Manager: { bookings: true, guest_ids: true, expenses: false, bills: false, reports: true, edit_rooms: false, shift_register: false }
   });
   const [isImpersonating, setIsImpersonating] = useState(() => {
     return typeof window !== 'undefined' && Boolean(getSessionItem('super_admin_original_token'));
@@ -693,12 +693,13 @@ export const HotelProvider = ({ children }) => {
   const canAccess = useCallback((featureName) => {
     if (!currentUser) return false;
     if (currentUser.role === 'Super Admin' || currentUser.role === 'Overall Admin') return true;
-    const roleToggles = featureToggles[currentUser.role] || {};
+    const toggleKey = currentUser.role === 'Property Manager' ? 'Manager' : currentUser.role;
+    const roleToggles = featureToggles[toggleKey] || {};
     if (typeof roleToggles[featureName] === 'boolean') {
       return roleToggles[featureName];
     }
     if (currentUser.role === 'Admin') return true;
-    return ['bookings', 'guest_ids'].includes(featureName);
+    return ['bookings', 'guest_ids', 'reports'].includes(featureName);
   }, [currentUser, featureToggles]);
 
   const updateRoleFeatureToggles = async (role, toggles) => {
