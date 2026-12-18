@@ -877,8 +877,16 @@ export const HotelProvider = ({ children }) => {
     try {
       const res = await api.bulkImportBookings(bookingsList, targetFirmId);
       if (res && res.success) {
-        if ((!targetFirmId || targetFirmId === activePropertyId) && res.importedBookings && res.importedBookings.length > 0) {
-          setBookings((prev) => [...res.importedBookings, ...prev]);
+        const added = res.importedBookings || [];
+        const updated = res.updatedBookings || [];
+        if ((!targetFirmId || targetFirmId === activePropertyId) && (added.length > 0 || updated.length > 0)) {
+          const updatedMap = new Map(updated.map((u) => [u.id, u]));
+          setBookings((prev) => {
+            const replaced = prev.map((b) => updatedMap.get(b.id) || b);
+            const seenIds = new Set(replaced.map((b) => b.id));
+            const brandNew = added.filter((a) => !seenIds.has(a.id));
+            return [...brandNew, ...replaced];
+          });
         }
         refreshPropertyData();
       }

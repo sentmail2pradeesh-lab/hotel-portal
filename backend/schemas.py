@@ -228,8 +228,10 @@ class BulkImportRequest(BaseModel):
 class BulkImportResponse(BaseModel):
     success: bool
     importedCount: int
+    updatedCount: int = 0
     skippedDuplicatesCount: int
     importedBookings: List[BookingResponse]
+    updatedBookings: List[BookingResponse] = []
 
 class AllotRoomRequest(BaseModel):
     room: str

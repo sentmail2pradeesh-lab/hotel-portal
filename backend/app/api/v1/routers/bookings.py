@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Header
@@ -248,6 +249,115 @@ def create_booking(
     broadcast_sync(current_user.firm_id, "BOOKING_CREATED", {"id": new_b.id, "room": new_b.room, "guest": new_b.guest_name})
     return format_booking_response(new_b)
 
+def _clean_import_phone(raw_phone: Optional[str]) -> str:
+    val = (raw_phone or "").strip()[:50]
+    if not val or re.match(r'^0+(\.0+)?$', val) or val.lower() in ("na", "n/a", "-", "none", "null"):
+        return ""
+    return val
+
+
+def _resolve_room_for_import(raw_room: Optional[str], valid_rooms_map: dict) -> str:
+    if not raw_room:
+        return ""
+    r_clean = str(raw_room).strip()
+    if not r_clean:
+        return ""
+    matched_rm = valid_rooms_map.get(r_clean.lower())
+    if matched_rm:
+        return "" if matched_rm.is_staff_room else matched_rm.room_number[:64]
+    stripped = re.sub(r'^(?:room|suite|rm|no\.?|#)\s*[-:]?\s*', '', r_clean, flags=re.IGNORECASE).strip()
+    matched_rm = valid_rooms_map.get(stripped.lower())
+    if matched_rm:
+        return "" if matched_rm.is_staff_room else matched_rm.room_number[:64]
+    for tok in re.findall(r'[a-z0-9]+(?:-[a-z0-9]+)?', r_clean.lower()):
+        matched_rm = valid_rooms_map.get(tok)
+        if matched_rm and not matched_rm.is_staff_room:
+            return matched_rm.room_number[:64]
+    return ""
+
+
+def _parse_import_booking_fields(item, today_str: str, valid_rooms_map: dict) -> dict:
+    in_date = (item.checkIn or "").strip()[:50] or today_str
+    out_date = (item.checkOut or "").strip()[:50] or today_str
+    if not out_date or out_date < in_date:
+        out_date = in_date
+
+    has_explicit_status = bool(item.status and item.status.strip())
+    if has_explicit_status:
+        raw_status = item.status.strip().lower()
+        if raw_status in ["checked in", "checked-in", "in-house", "in house"]:
+            stay_status = "In-House"
+        elif raw_status in ["checked out", "checked-out", "completed"]:
+            stay_status = "Completed"
+        elif raw_status in ["cancelled", "canceled"]:
+            stay_status = "Cancelled"
+        elif raw_status in ["no show", "no-show", "noshow", "archived"]:
+            stay_status = "Archived"
+        elif raw_status in ["confirmed", "upcoming", "booked", "reserved"]:
+            stay_status = "Upcoming"
+        else:
+            stay_status = item.status.strip()[:64]
+    else:
+        stay_status = "Completed" if out_date < today_str else "Upcoming"
+
+    allocated_room = _resolve_room_for_import(item.room, valid_rooms_map)
+    effective_btype = (item.bookingType or "OTA").strip()[:64]
+    raw_paid_via = (item.paidVia or "").strip()
+    paid_via_lower = raw_paid_via.lower()
+    is_pay_at_hotel = any(k in paid_via_lower for k in ["pay at hotel", "pending", "unpaid", "collect at hotel"])
+
+    tot_amt = float(item.totalAmount or item.amountPaid or 0.0)
+    if item.remainingAmount is not None and tot_amt > 0:
+        rem_amt = max(0.0, float(item.remainingAmount or 0.0))
+        amt_paid = max(0.0, tot_amt - rem_amt)
+    else:
+        amt_paid = float(item.amountPaid or 0.0)
+
+    if is_pay_at_hotel and not item.isPrepaid and amt_paid == 0:
+        effective_paid_via = "Pending"
+        amt_paid = 0.0
+    elif is_pay_at_hotel and raw_paid_via.lower() in ["pay at hotel", "pending", "unpaid"] and not item.isPrepaid and item.remainingAmount is None:
+        effective_paid_via = "Pending"
+        if tot_amt > 0 and item.amountPaid:
+            amt_paid = 0.0
+    elif amt_paid <= 0 and tot_amt > 0 and not item.isPrepaid:
+        effective_paid_via = "Pending"
+    else:
+        effective_paid_via = (raw_paid_via or "Online Pre-paid")[:50]
+
+    is_prepaid = bool(
+        item.isPrepaid
+        or effective_btype in ["Online Pre-paid", "OYO Prepaid"]
+        or ("prepaid" in paid_via_lower or "pre-paid" in paid_via_lower or "online" in paid_via_lower)
+    )
+    is_guaranteed = bool(item.isGuaranteed or is_prepaid or amt_paid > 0)
+    derived_pay_status = item.paymentStatus or derive_payment_status(tot_amt, amt_paid, effective_paid_via, is_prepaid)
+
+    adults_cnt = item.adults if (item.adults and item.adults > 0) else 1
+    children_cnt = item.children if (item.children and item.children >= 0) else 0
+    total_guests = item.guestCount if (item.guestCount and item.guestCount > 0) else (adults_cnt + children_cnt)
+
+    return {
+        "in_date": in_date,
+        "out_date": out_date,
+        "has_explicit_status": has_explicit_status,
+        "stay_status": stay_status,
+        "allocated_room": allocated_room,
+        "effective_btype": effective_btype,
+        "raw_paid_via": raw_paid_via,
+        "tot_amt": tot_amt,
+        "amt_paid": amt_paid,
+        "effective_paid_via": effective_paid_via,
+        "is_prepaid": is_prepaid,
+        "is_guaranteed": is_guaranteed,
+        "derived_pay_status": derived_pay_status,
+        "adults_cnt": adults_cnt,
+        "children_cnt": children_cnt,
+        "total_guests": total_guests,
+        "phone": _clean_import_phone(item.phone),
+    }
+
+
 @router.post("/bookings/bulk-import", response_model=BulkImportResponse)
 def bulk_import_bookings(
     req: BulkImportRequest,
@@ -281,12 +391,19 @@ def bulk_import_bookings(
         return BulkImportResponse(
             success=True,
             importedCount=0,
+            updatedCount=0,
             skippedDuplicatesCount=0,
-            importedBookings=[]
+            importedBookings=[],
+            updatedBookings=[]
         )
 
     existing_bookings = db.query(BookingModel).filter(BookingModel.firm_id == current_user.firm_id).all()
-    existing_manual_ids = set((b.manual_id or "").strip().lower() for b in existing_bookings if b.manual_id)
+    existing_by_manual_id = {
+        (b.manual_id or "").strip().lower(): b
+        for b in existing_bookings
+        if b.manual_id and b.manual_id.strip()
+    }
+    existing_by_id = {b.id: b for b in existing_bookings if b.id}
 
     # Compute next ASZ-NNN ID once across the whole table to avoid N+1 full-table queries in the loop
     all_db_ids = set(b[0] for b in db.query(BookingModel.id).all() if b[0])
@@ -318,134 +435,170 @@ def bulk_import_bookings(
     now_iso = datetime.utcnow().isoformat() + "Z"
 
     imported_list = []
+    updated_list = []
     skipped_count = 0
+    batch_seen_manual_ids = set()
+    batch_seen_ids = set()
 
     for item in req.bookings:
         m_id = (item.manualId or "").strip()[:64]
         custom_id = (item.id or "").strip()[:128]
+        m_key = m_id.lower()
 
+        # Skip true intra-file duplicates appearing multiple times in the same uploaded report
+        if (custom_id and custom_id in batch_seen_ids) or (m_key and m_key in batch_seen_manual_ids):
+            skipped_count += 1
+            continue
+        if custom_id:
+            batch_seen_ids.add(custom_id)
+        if m_key:
+            batch_seen_manual_ids.add(m_key)
+
+        parsed = _parse_import_booking_fields(item, today_str, valid_rooms_map)
+        existing_b = existing_by_id.get(custom_id) if custom_id else None
+        if not existing_b and m_key:
+            existing_b = existing_by_manual_id.get(m_key)
+
+        if existing_b:
+            changed = False
+
+            # Option 1: Always sync room from newer OYO report whenever the report provides a room
+            if parsed["allocated_room"] and parsed["allocated_room"] != (existing_b.room or "").strip():
+                old_room = (existing_b.room or "").strip()
+                if old_room and (existing_b.status in ["In-House", "Checked-In"]):
+                    old_rm_obj = valid_rooms_map.get(old_room.lower())
+                    if old_rm_obj:
+                        old_rm_obj.cleanliness_status = "Cleaning in Progress"
+                existing_b.room = parsed["allocated_room"]
+                changed = True
+
+            # Sync dates when changed
+            if parsed["in_date"] and parsed["in_date"] != (existing_b.check_in or ""):
+                existing_b.check_in = parsed["in_date"]
+                changed = True
+            if parsed["out_date"] and parsed["out_date"] != (existing_b.check_out or ""):
+                existing_b.check_out = parsed["out_date"]
+                changed = True
+
+            # Advance / update stay status when explicitly provided or expired
+            if (parsed["has_explicit_status"] or parsed["stay_status"] == "Completed") and parsed["stay_status"] != (existing_b.status or ""):
+                old_room = (existing_b.room or "").strip()
+                if parsed["stay_status"] in ["Archived", "Cancelled"] and old_room:
+                    old_rm_obj = valid_rooms_map.get(old_room.lower())
+                    if old_rm_obj and (existing_b.status in ["In-House", "Checked-In"]):
+                        old_rm_obj.cleanliness_status = "Cleaning in Progress"
+                    existing_b.room = ""
+                elif parsed["stay_status"] == "Completed" and old_room and (existing_b.status in ["In-House", "Checked-In"]):
+                    old_rm_obj = valid_rooms_map.get(old_room.lower())
+                    if old_rm_obj:
+                        old_rm_obj.cleanliness_status = "Cleaning in Progress"
+                existing_b.status = parsed["stay_status"]
+                changed = True
+
+            # Sync room occupancy state for active In-House stays
+            if (existing_b.status in ["In-House", "Checked-In"]) and (existing_b.room or "").strip():
+                curr_rm_obj = valid_rooms_map.get(existing_b.room.strip().lower())
+                if curr_rm_obj and curr_rm_obj.cleanliness_status != "Occupied Dirty":
+                    curr_rm_obj.cleanliness_status = "Occupied Dirty"
+
+            # Sync phone (and purge legacy placeholder "0.00")
+            if existing_b.phone and re.match(r'^0+(\.0+)?$', existing_b.phone.strip()):
+                existing_b.phone = parsed["phone"]
+                changed = True
+            elif parsed["phone"] and parsed["phone"] != (existing_b.phone or ""):
+                existing_b.phone = parsed["phone"]
+                changed = True
+
+            if item.email and item.email.strip()[:191] != (existing_b.email or ""):
+                existing_b.email = item.email.strip()[:191]
+                changed = True
+
+            clean_gname = (item.guestName or "").strip()[:255]
+            if clean_gname and not re.match(r'^Guest\s+\d+$', clean_gname) and clean_gname != (existing_b.guest_name or ""):
+                existing_b.guest_name = clean_gname
+                changed = True
+
+            # Sync payment amounts and payment status
+            if parsed["tot_amt"] > 0 and parsed["tot_amt"] != float(existing_b.total_amount or 0.0):
+                existing_b.total_amount = parsed["tot_amt"]
+                changed = True
+            if (item.amountPaid is not None or item.remainingAmount is not None or parsed["amt_paid"] > 0) and parsed["amt_paid"] != float(existing_b.amount_paid or 0.0):
+                existing_b.amount_paid = parsed["amt_paid"]
+                changed = True
+            if parsed["raw_paid_via"] and parsed["effective_paid_via"] != (existing_b.paid_via or ""):
+                existing_b.paid_via = parsed["effective_paid_via"]
+                changed = True
+
+            recomputed_tot = float(existing_b.total_amount or 0.0)
+            recomputed_paid = float(existing_b.amount_paid or 0.0)
+            new_pay_status = derive_payment_status(recomputed_tot, recomputed_paid, existing_b.paid_via or "Cash", bool(existing_b.is_prepaid or parsed["is_prepaid"]))
+            if new_pay_status != (existing_b.payment_status or ""):
+                existing_b.payment_status = new_pay_status[:64]
+                changed = True
+
+            if changed:
+                updated_list.append(format_booking_response(existing_b))
+            else:
+                skipped_count += 1
+            continue
+
+        # New reservation row
         if custom_id and custom_id in all_db_ids:
             skipped_count += 1
             continue
 
-        if m_id and m_id.lower() in existing_manual_ids:
-            skipped_count += 1
-            continue
-
         system_id = custom_id if custom_id else alloc_system_id()
-
-        in_date = (item.checkIn or "").strip()[:50] or today_str
-        out_date = (item.checkOut or "").strip()[:50] or today_str
-        if not out_date or out_date < in_date:
-            out_date = in_date
-
-        if item.status:
-            raw_status = item.status.strip().lower()
-            if raw_status in ["checked in", "checked-in", "in-house", "in house"]:
-                stay_status = "In-House"
-            elif raw_status in ["checked out", "checked-out", "completed"]:
-                stay_status = "Completed"
-            elif raw_status in ["cancelled", "canceled"]:
-                stay_status = "Cancelled"
-            elif raw_status in ["no show", "no-show", "noshow", "archived"]:
-                stay_status = "Archived"
-            elif raw_status in ["confirmed", "upcoming", "booked", "reserved"]:
-                stay_status = "Upcoming"
-            else:
-                stay_status = item.status.strip()[:64]
-        else:
-            if out_date < today_str:
-                stay_status = "Completed"
-            else:
-                stay_status = "Upcoming"
-
-        allocated_room = ""
-        if item.room:
-            r_clean = str(item.room).strip()
-            matched_rm = valid_rooms_map.get(r_clean.lower())
-            if matched_rm and not matched_rm.is_staff_room:
-                allocated_room = matched_rm.room_number[:64]
-
-        effective_btype = (item.bookingType or "OTA").strip()[:64]
-        raw_paid_via = (item.paidVia or "").strip()
-        paid_via_lower = raw_paid_via.lower()
-        is_pay_at_hotel = any(k in paid_via_lower for k in ["pay at hotel", "pending", "unpaid", "collect at hotel"])
-
-        tot_amt = float(item.totalAmount or item.amountPaid or 0.0)
-        if item.remainingAmount is not None and tot_amt > 0:
-            rem_amt = max(0.0, float(item.remainingAmount or 0.0))
-            amt_paid = max(0.0, tot_amt - rem_amt)
-        else:
-            amt_paid = float(item.amountPaid or 0.0)
-
-        if is_pay_at_hotel and not item.isPrepaid and amt_paid == 0:
-            effective_paid_via = "Pending"
-            amt_paid = 0.0
-        elif is_pay_at_hotel and raw_paid_via.lower() in ["pay at hotel", "pending", "unpaid"] and not item.isPrepaid and item.remainingAmount is None:
-            effective_paid_via = "Pending"
-            if tot_amt > 0 and item.amountPaid:
-                amt_paid = 0.0
-        elif amt_paid <= 0 and tot_amt > 0 and not item.isPrepaid:
-            effective_paid_via = "Pending"
-        else:
-            effective_paid_via = (raw_paid_via or "Online Pre-paid")[:50]
-
-        is_prepaid = bool(
-            item.isPrepaid
-            or effective_btype in ["Online Pre-paid", "OYO Prepaid"]
-            or ("prepaid" in paid_via_lower or "pre-paid" in paid_via_lower or "online" in paid_via_lower)
-        )
-        is_guaranteed = bool(item.isGuaranteed or is_prepaid or amt_paid > 0)
-        derived_pay_status = item.paymentStatus or derive_payment_status(tot_amt, amt_paid, effective_paid_via, is_prepaid)
-
-        adults_cnt = item.adults if (item.adults and item.adults > 0) else 1
-        children_cnt = item.children if (item.children and item.children >= 0) else 0
-        total_guests = item.guestCount if (item.guestCount and item.guestCount > 0) else (adults_cnt + children_cnt)
-
         new_b = BookingModel(
             id=system_id,
             manual_id=m_id if m_id else system_id[:64],
             firm_id=current_user.firm_id,
             guest_name=(item.guestName.strip() if item.guestName else "Guest")[:255],
-            phone=(item.phone or "").strip()[:50],
+            phone=parsed["phone"],
             email=(item.email or "").strip()[:191],
-            room=allocated_room,
-            guest_count=total_guests,
-            adults=adults_cnt,
-            children=children_cnt,
-            check_in=in_date,
-            check_out=out_date,
-            amount_paid=amt_paid,
-            total_amount=tot_amt,
-            payment_status=derived_pay_status[:64],
+            room=parsed["allocated_room"],
+            guest_count=parsed["total_guests"],
+            adults=parsed["adults_cnt"],
+            children=parsed["children_cnt"],
+            check_in=parsed["in_date"],
+            check_out=parsed["out_date"],
+            amount_paid=parsed["amt_paid"],
+            total_amount=parsed["tot_amt"],
+            payment_status=parsed["derived_pay_status"][:64],
             id_card_type=(item.idCardType or "Aadhaar Card")[:64],
             id_card_number=(item.idCardNumber or "")[:128],
-            paid_via=effective_paid_via[:50],
+            paid_via=parsed["effective_paid_via"][:50],
             txn_id=item.txnId[:128] if item.txnId else None,
-            notes=item.notes or f"Imported from {effective_btype}",
-            status=stay_status,
-            booking_type=effective_btype,
-            is_prepaid=is_prepaid,
-            is_guaranteed=is_guaranteed,
+            notes=item.notes or f"Imported from {parsed['effective_btype']}",
+            status=parsed["stay_status"],
+            booking_type=parsed["effective_btype"],
+            is_prepaid=parsed["is_prepaid"],
+            is_guaranteed=parsed["is_guaranteed"],
             is_hidden=False,
             created_at=now_iso
         )
         db.add(new_b)
+        if parsed["stay_status"] in ["In-House", "Checked-In"] and parsed["allocated_room"]:
+            curr_rm_obj = valid_rooms_map.get(parsed["allocated_room"].lower())
+            if curr_rm_obj:
+                curr_rm_obj.cleanliness_status = "Occupied Dirty"
 
         all_db_ids.add(system_id)
-        if m_id:
-            existing_manual_ids.add(m_id.lower())
+        if m_key:
+            existing_by_manual_id[m_key] = new_b
+        existing_by_id[system_id] = new_b
 
         imported_list.append(format_booking_response(new_b))
 
     db.commit()
-    broadcast_sync(current_user.firm_id, "BOOKING_CREATED", {"imported": len(imported_list)})
+    broadcast_sync(current_user.firm_id, "BOOKING_CREATED", {"imported": len(imported_list), "updated": len(updated_list)})
 
     return BulkImportResponse(
         success=True,
         importedCount=len(imported_list),
+        updatedCount=len(updated_list),
         skippedDuplicatesCount=skipped_count,
-        importedBookings=imported_list
+        importedBookings=imported_list,
+        updatedBookings=updated_list
     )
 
 @router.post("/bookings/{booking_id}/checkin", response_model=BookingResponse)

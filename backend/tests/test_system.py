@@ -1390,6 +1390,65 @@ def test_commissions_noshow_room_swap_and_salary_advances(client):
     clear_room = client.put(f"/api/bookings/{unallotted_id}", json={"room": ""}, headers=headers)
     assert clear_room.status_code == 400
 
+    # Smart OYO Sync Upsert: re-importing Morning unallotted booking with Afternoon Daily Report
+    # fills/overwrites room number (even with "Room 103" format), updates status/payment without duplicates
+    sync_up_res = client.post("/api/bookings/bulk-import", json={
+        "bookings": [
+            {
+                "manualId": "OYO-SYNC-100",
+                "guestName": "Morning Arrival",
+                "phone": "0.00",
+                "room": "",
+                "checkIn": today_str,
+                "checkOut": (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"),
+                "totalAmount": 1200.0,
+                "amountPaid": 0.0,
+                "paidVia": "Pay at Hotel",
+                "status": "Confirmed",
+                "bookingType": "OYO"
+            }
+        ]
+    }, headers=headers)
+    assert sync_up_res.status_code == 200, sync_up_res.text
+    created_sync_bk = sync_up_res.json()["importedBookings"][0]
+    assert not created_sync_bk["room"]
+    assert created_sync_bk["phone"] == ""  # placeholder 0.00 cleaned
+    assert created_sync_bk["status"] == "Upcoming"
+
+    # Manually assign Guest Room 103 in ASZEN before Daily Report arrives
+    client.post(f"/api/bookings/{created_sync_bk['id']}/allot-room", json={"room": "103", "status": "In-House"}, headers=headers)
+
+    # Afternoon OYO Daily Report says guest actually got "Room 104" (with prefix), paid Cash, Checked In
+    daily_report_res = client.post("/api/bookings/bulk-import", json={
+        "bookings": [
+            {
+                "manualId": "OYO-SYNC-100",
+                "guestName": "Morning Arrival",
+                "phone": "9988776655",
+                "room": "Room 104",
+                "checkIn": today_str,
+                "checkOut": (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"),
+                "totalAmount": 1200.0,
+                "amountPaid": 1200.0,
+                "paidVia": "Cash",
+                "status": "Checked In",
+                "bookingType": "OYO"
+            }
+        ]
+    }, headers=headers)
+    assert daily_report_res.status_code == 200, daily_report_res.text
+    dr_data = daily_report_res.json()
+    assert dr_data["importedCount"] == 0
+    assert dr_data["updatedCount"] == 1
+    assert len(dr_data["updatedBookings"]) == 1
+    synced_bk = dr_data["updatedBookings"][0]
+    assert synced_bk["id"] == created_sync_bk["id"]
+    assert synced_bk["room"] == "104"  # overwritten by OYO Daily Report (Option 1)
+    assert synced_bk["phone"] == "9988776655"
+    assert synced_bk["paymentStatus"] == "Fully Paid"
+    assert synced_bk["status"] == "In-House"
+
+
 
 
 

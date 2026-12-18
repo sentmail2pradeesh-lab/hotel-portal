@@ -224,6 +224,23 @@ const parseAmount = (val) => {
   return Number.isFinite(n) ? Math.max(0, n) : 0;
 };
 
+const resolveRoomNumber = (rawRoom, validRoomsMap) => {
+  if (!rawRoom || !validRoomsMap) return '';
+  const clean = String(rawRoom).trim();
+  if (!clean) return '';
+  const exact = validRoomsMap.get(clean.toLowerCase());
+  if (exact) return exact;
+  const stripped = clean.replace(/^(?:room|suite|rm|no\.?|#)\s*[-:]?\s*/i, '').trim();
+  const byStripped = validRoomsMap.get(stripped.toLowerCase());
+  if (byStripped) return byStripped;
+  const tokens = clean.toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)?/g) || [];
+  for (const tok of tokens) {
+    const hit = validRoomsMap.get(tok);
+    if (hit) return hit;
+  }
+  return '';
+};
+
 const normalizeBookingStatus = (rawStatus, checkIn, checkOut, todayStr) => {
   const low = String(rawStatus || '').trim().toLowerCase();
   if (low) {
@@ -276,16 +293,16 @@ export const ImportBookingsModal = ({
   const canSwitchProperty = (isSuperAdmin || isAdmin) && (propertiesList || []).length > 1;
   const activeConfig = ENTITY_CONFIG[entityType] || ENTITY_CONFIG.bookings;
 
-  // Existing Ref IDs for duplicate prevention on the active property
-  const existingBookingRefs = useMemo(() => {
-    const s = new Set();
+  // Existing Ref IDs mapped to booking records so re-imports sync rooms/status instead of skipping
+  const existingBookingsByRef = useMemo(() => {
+    const m = new Map();
     if (effectiveFirmId === activePropertyId) {
       (bookings || []).forEach((b) => {
-        if (b.id) s.add(b.id.toLowerCase());
-        if (b.manualId) s.add(b.manualId.toLowerCase());
+        if (b.id) m.set(b.id.toLowerCase(), b);
+        if (b.manualId) m.set(b.manualId.toLowerCase(), b);
       });
     }
-    return s;
+    return m;
   }, [bookings, effectiveFirmId, activePropertyId]);
 
   const existingBillRefs = useMemo(() => {
@@ -313,10 +330,14 @@ export const ImportBookingsModal = ({
     return s;
   }, [expenses, effectiveFirmId, activePropertyId]);
 
-  const validRoomsSet = useMemo(
-    () => new Set((roomsList || []).map((r) => r.toString().toLowerCase().trim())),
-    [roomsList]
-  );
+  const validRoomsMap = useMemo(() => {
+    const m = new Map();
+    (roomsList || []).forEach((r) => {
+      const str = String(r).trim();
+      if (str) m.set(str.toLowerCase(), str);
+    });
+    return m;
+  }, [roomsList]);
 
   const handleEntityTypeChange = (nextType) => {
     setEntityType(nextType);
@@ -722,12 +743,13 @@ export const ImportBookingsModal = ({
       const stayCategory = normalizeBookingStatus(rawStatus, checkIn, checkOut, todayStr);
 
       const refLower = refId.toLowerCase();
-      const isDuplicate = Boolean(
-        refId && (existingBookingRefs.has(refLower) || seenRefs.has(refLower))
-      );
+      const existingMatch = refId ? existingBookingsByRef.get(refLower) : null;
+      const isDuplicate = Boolean(refId && seenRefs.has(refLower));
+      const isSyncUpdate = Boolean(!isDuplicate && existingMatch);
       if (refId) seenRefs.add(refLower);
 
-      const isRoomValid = Boolean(roomRaw && validRoomsSet.has(roomRaw.toLowerCase()));
+      const matchedRoom = resolveRoomNumber(roomRaw, validRoomsMap);
+      const isRoomValid = Boolean(matchedRoom);
 
       let paymentBadge = 'Fully Paid';
       if (totalAmount > 0 && amountPaid <= 0) paymentBadge = 'Unpaid';
@@ -738,8 +760,9 @@ export const ImportBookingsModal = ({
         guestName: guest,
         phone,
         email,
-        room: isRoomValid ? roomRaw : '',
+        room: isRoomValid ? matchedRoom : '',
         rawRoom: roomRaw,
+        existingRoom: existingMatch?.room || '',
         isRoomValid,
         checkIn,
         checkOut,
@@ -752,12 +775,15 @@ export const ImportBookingsModal = ({
         bookingType: portal,
         guestCount: guests,
         stayCategory,
-        isDuplicate
+        isDuplicate,
+        isSyncUpdate
       };
     });
-  }, [parsedRows, columnMapping, entityType, existingBookingRefs, existingBillRefs, existingExpenseRefs, validRoomsSet]);
+  }, [parsedRows, columnMapping, entityType, existingBookingsByRef, existingBillRefs, existingExpenseRefs, validRoomsMap]);
 
   const validCount = mappedRecords.filter((r) => !r.isDuplicate).length;
+  const syncUpdateCount = entityType === 'bookings' ? mappedRecords.filter((r) => r.isSyncUpdate).length : 0;
+  const newCount = validCount - syncUpdateCount;
   const duplicateCount = mappedRecords.filter((r) => r.isDuplicate).length;
 
   // Execute Import for Bookings, Bills, or Expenses
@@ -852,16 +878,19 @@ export const ImportBookingsModal = ({
         return;
       }
       const importedBookings = res.importedBookings || [];
+      const updatedBookings = res.updatedBookings || [];
+      const allTouched = [...importedBookings, ...updatedBookings];
       setImportResult({
         success: true,
         entityLabel: 'reservation(s)',
         importedCount: res.importedCount ?? importedBookings.length,
+        updatedCount: res.updatedCount ?? updatedBookings.length,
         skippedCount: res.skippedDuplicatesCount ?? duplicateCount,
-        inHouseCount: importedBookings.filter((b) => b.status === 'In-House').length,
-        upcomingCount: importedBookings.filter((b) => b.status === 'Upcoming').length,
-        completedCount: importedBookings.filter((b) => b.status === 'Completed').length
+        inHouseCount: allTouched.filter((b) => b.status === 'In-House').length,
+        upcomingCount: allTouched.filter((b) => b.status === 'Upcoming').length,
+        completedCount: allTouched.filter((b) => b.status === 'Completed').length
       });
-      if (onImported) onImported(importedBookings);
+      if (onImported) onImported(allTouched);
     } catch (err) {
       showError('Import Failed', err.message || 'Error occurred while importing records.');
     } finally {
@@ -983,14 +1012,16 @@ export const ImportBookingsModal = ({
               <CheckCircle2 size={32} />
             </div>
             <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#065f46', margin: 0 }}>
-              Import Completed Successfully!
+              Import &amp; Sync Completed!
             </h3>
             <p style={{ fontSize: '14px', color: 'var(--text-secondary)', marginTop: '8px' }}>
-              <strong>{importResult.importedCount}</strong> {importResult.entityLabel} added to{' '}
-              <strong>{targetProp?.firmName || 'the property'}</strong>
-              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} duplicate(s) skipped)`}.
+              <strong>{importResult.importedCount}</strong> new added
+              {importResult.updatedCount > 0 && (
+                <> &bull; <strong>{importResult.updatedCount}</strong> existing updated with room/status</>
+              )} in <strong>{targetProp?.firmName || 'the property'}</strong>
+              {importResult.skippedCount > 0 && ` (${importResult.skippedCount} unchanged/duplicate skipped)`}.
             </p>
-            {entityType === 'bookings' && importResult.importedCount > 0 && (
+            {entityType === 'bookings' && (importResult.importedCount > 0 || importResult.updatedCount > 0) && (
               <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '8px', fontWeight: 600 }}>
                 In-House: {importResult.inHouseCount} &bull; Upcoming: {importResult.upcomingCount} &bull; Completed: {importResult.completedCount}
               </div>
@@ -1163,11 +1194,16 @@ export const ImportBookingsModal = ({
                   <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#0f172a' }}>
                     Previewing {mappedRecords.length} {activeConfig.label} Records:
                     <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 600, color: '#16a34a' }}>
-                      ● {validCount} Ready to Import
+                      ● {newCount} New
                     </span>
+                    {syncUpdateCount > 0 && (
+                      <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 600, color: '#0284c7' }}>
+                        ● {syncUpdateCount} Sync / Update Existing
+                      </span>
+                    )}
                     {duplicateCount > 0 && (
                       <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: 600, color: '#b45309' }}>
-                        ● {duplicateCount} Existing Duplicates (Skipped)
+                        ● {duplicateCount} Duplicates (Skipped)
                       </span>
                     )}
                   </div>
@@ -1279,6 +1315,10 @@ export const ImportBookingsModal = ({
                                 <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
                                   Duplicate
                                 </span>
+                              ) : r.isSyncUpdate ? (
+                                <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd' }}>
+                                  Sync ({r.stayCategory})
+                                </span>
                               ) : (
                                 <span style={{
                                   fontSize: '10px',
@@ -1300,12 +1340,18 @@ export const ImportBookingsModal = ({
                             </td>
                             <td style={{ padding: '8px 12px' }}>
                               {r.isRoomValid ? (
-                                <span style={{ fontWeight: 700, color: '#047857' }}>
-                                  Suite {r.room}
-                                </span>
+                                r.isSyncUpdate && r.room !== r.existingRoom ? (
+                                  <span style={{ fontWeight: 700, color: '#0369a1' }}>
+                                    {r.existingRoom ? `Suite ${r.existingRoom}` : 'Unallotted'} &rarr; Suite {r.room}
+                                  </span>
+                                ) : (
+                                  <span style={{ fontWeight: 700, color: '#047857' }}>
+                                    Suite {r.room}
+                                  </span>
+                                )
                               ) : (
                                 <span style={{ color: '#64748b', fontSize: '11px' }} title="Room will be assigned on front-desk arrival">
-                                  Unallotted
+                                  {r.isSyncUpdate && r.existingRoom ? `Keep Suite ${r.existingRoom}` : 'Unallotted'}
                                 </span>
                               )}
                             </td>
@@ -1363,6 +1409,10 @@ export const ImportBookingsModal = ({
                   >
                     {isLoading ? (
                       `Importing ${activeConfig.label}...`
+                    ) : syncUpdateCount > 0 && newCount === 0 ? (
+                      <>Sync {syncUpdateCount} Existing {activeConfig.label} <ArrowRight size={16} /></>
+                    ) : syncUpdateCount > 0 ? (
+                      <>Import {newCount} New &amp; Sync {syncUpdateCount} <ArrowRight size={16} /></>
                     ) : (
                       <>Import {validCount} {activeConfig.label} <ArrowRight size={16} /></>
                     )}
