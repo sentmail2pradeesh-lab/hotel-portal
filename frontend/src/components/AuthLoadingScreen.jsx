@@ -14,7 +14,7 @@ export const AuthLoadingScreen = ({ message }) => {
         </div>
 
         <h1 className="loading-brand-name">
-          AZEN <span>VENTURES</span>
+          ASZEN <span>VENTURES</span>
         </h1>
         <div className="loading-brand-sub">Hotel Operations Console</div>
 

@@ -7,6 +7,7 @@ from backend.database import get_db
 from backend.models import PropertyAccount, RoomModel, BookingModel, ExpenseModel, BillModel, EmployeeModel
 from backend.app.core.security import get_manager_me, confidential_booking_ids
 from backend.app.core.formatters import format_booking_response, format_bill_response
+from backend.app.core.commission import get_commission_settings, is_walk_in_booking
 
 router = APIRouter(tags=["Reports & Analytics"])
 
@@ -53,22 +54,43 @@ def get_admin_properties_summary(
         raise HTTPException(status_code=403, detail="Unauthorized.")
 
     properties = db.query(PropertyAccount).all()
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    current_month_prefix = datetime.now().strftime("%Y-%m")
+    now_dt = datetime.now()
+    today_str = now_dt.strftime("%Y-%m-%d")
+    current_month_prefix = now_dt.strftime("%Y-%m")
+    month_days_elapsed = max(1, now_dt.day)
 
     results = []
     for p in properties:
         rooms = db.query(RoomModel).filter(RoomModel.firm_id == p.firm_id, RoomModel.is_staff_room == False).all()
+        pg_rooms_count = db.query(RoomModel).filter(RoomModel.firm_id == p.firm_id, RoomModel.is_staff_room == True).count()
         total_rooms = len(rooms)
         valid_room_numbers = set(r.room_number for r in rooms)
+        comm_rates = get_commission_settings(db, p.firm_id)
+        guest_comm_rate = comm_rates["guestCommission"]
+        pg_comm_rate = comm_rates["pgCommission"]
+
         occupancy_bookings = db.query(BookingModel).filter(BookingModel.firm_id == p.firm_id, BookingModel.is_hidden == False).all()
-        all_bookings = [b for b in occupancy_bookings if not b.is_confidential]
+        all_bookings = [b for b in occupancy_bookings if not b.is_confidential and b.status not in ["Draft", "Cancelled"]]
 
         in_house_stays = [b for b in all_bookings if b.status in ["In-House", "Checked-In"]]
         occupied_rooms = len(set(b.room for b in occupancy_bookings if b.status in ["In-House", "Checked-In"] and b.room and b.room.strip() in valid_room_numbers))
 
-        today_income = sum(b.amount_paid or 0.0 for b in all_bookings if b.check_in == today_str and b.payment_status != "Unpaid")
-        monthly_income = sum(b.amount_paid or 0.0 for b in all_bookings if (b.check_in or "").startswith(current_month_prefix) and b.payment_status != "Unpaid")
+        today_bookings = [b for b in all_bookings if (b.check_in or "")[:10] == today_str]
+        month_bookings = [b for b in all_bookings if (b.check_in or "").startswith(current_month_prefix)]
+
+        today_income = sum(b.amount_paid or 0.0 for b in today_bookings if b.payment_status != "Unpaid")
+        monthly_income = sum(b.amount_paid or 0.0 for b in month_bookings if b.payment_status != "Unpaid")
+
+        today_online_count = sum(1 for b in today_bookings if not is_walk_in_booking(b.booking_type))
+        month_online_count = sum(1 for b in month_bookings if not is_walk_in_booking(b.booking_type))
+
+        today_guest_comm = today_online_count * guest_comm_rate
+        today_pg_comm = pg_rooms_count * pg_comm_rate
+        today_commission = today_guest_comm + today_pg_comm
+
+        month_guest_comm = month_online_count * guest_comm_rate
+        month_pg_comm = pg_rooms_count * pg_comm_rate * month_days_elapsed
+        monthly_commission = month_guest_comm + month_pg_comm
 
         expenses = db.query(ExpenseModel).filter(ExpenseModel.firm_id == p.firm_id).all()
         today_expense = sum(e.amount or 0.0 for e in expenses if e.date == today_str)
@@ -90,15 +112,22 @@ def get_admin_properties_summary(
             "mapLocation": getattr(p, "map_location", None),
             "checkinBufferMinutes": getattr(p, "checkin_buffer_minutes", 120) or 120,
             "totalRooms": total_rooms,
+            "pgRoomsCount": pg_rooms_count,
             "occupiedRooms": occupied_rooms,
             "availableRooms": max(0, total_rooms - occupied_rooms),
             "occupancyRate": round((occupied_rooms / total_rooms * 100), 1) if total_rooms > 0 else 0.0,
             "inHouseGuests": len(in_house_stays),
+            "guestCommissionRate": guest_comm_rate,
+            "pgCommissionRate": pg_comm_rate,
             "todayIncome": today_income,
+            "todayCommission": today_commission,
+            "todayNetAfterCommission": today_income - today_commission,
             "todayExpense": today_expense,
             "monthlyIncome": monthly_income,
+            "monthlyCommission": monthly_commission,
+            "monthlyNetAfterCommission": monthly_income - monthly_commission,
             "monthlyExpense": monthly_expense,
-            "netMonthlyProfit": monthly_income - monthly_expense,
+            "netMonthlyProfit": (monthly_income - monthly_commission) - monthly_expense,
             "unpaidBalance": unpaid_balance,
             "employeeCount": emp_count
         })

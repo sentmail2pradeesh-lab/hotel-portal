@@ -84,8 +84,9 @@ export const ExpenseModal = ({ isOpen, onClose, initialData = null }) => {
               onChange={(e) => setCategory(e.target.value)}
             >
               <option value="Supplies">Supplies (Linens, Toiletries, Cleaning)</option>
-              <option value="Repairs">Repairs & Maintenance</option>
-              <option value="Staff">Staff Wages & Food</option>
+              <option value="Repairs">Repairs &amp; Maintenance</option>
+              <option value="Staff">Staff Wages &amp; Food</option>
+              <option value="Salary Advance">Salary Advance</option>
               <option value="Utilities">Utilities (Electricity, Water, WiFi)</option>
               <option value="Marketing">Marketing & Print</option>
               <option value="Miscellaneous">Miscellaneous</option>

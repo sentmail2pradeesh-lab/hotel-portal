@@ -4,6 +4,7 @@ import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { api } from '../services/api';
 import { formatCurrency, formatDate, exportToCSV, confirmDouble, localDateStr } from '../utils/formatters';
+import { computeFinancialBreakdown, countDaysInclusive, formatGuestPgSplit } from '../utils/commission';
 import { showError, showWarning, showSuccess } from '../utils/toast';
 import { 
   Building2, 
@@ -63,6 +64,8 @@ export const SettingsView = () => {
     editCustomRoom,
     removeCustomRoom,
     featureToggles,
+    commissionSettings,
+    updateCommissionSettings,
     updateRoleFeatureToggles,
     isSuperAdmin,
     isAdmin,
@@ -201,6 +204,19 @@ export const SettingsView = () => {
   const [firmPhone, setFirmPhone] = useState(currentUser?.firmPhone || '');
   const [workEmail, setWorkEmail] = useState(currentUser?.firmEmail || currentUser?.email || '');
   const [profileSuccess, setProfileSuccess] = useState('');
+
+  // Editable OYO Commission Rates State (Super Admin & Admin)
+  const [guestCommInput, setGuestCommInput] = useState(String(commissionSettings?.guestCommission ?? 324));
+  const [pgCommInput, setPgCommInput] = useState(String(commissionSettings?.pgCommission ?? 150));
+  const [savingComm, setSavingComm] = useState(false);
+  const [commSuccess, setCommSuccess] = useState('');
+
+  useEffect(() => {
+    if (commissionSettings) {
+      setGuestCommInput(String(commissionSettings.guestCommission ?? 324));
+      setPgCommInput(String(commissionSettings.pgCommission ?? 150));
+    }
+  }, [commissionSettings]);
 
   useEffect(() => {
     if (currentUser) {
@@ -384,24 +400,56 @@ export const SettingsView = () => {
   const filteredExpenses = expenses.filter((e) => isDateInFilter(e.date));
   const filteredBills = bills.filter((b) => isDateInFilter(b.date));
 
-  const totalFilteredIntake = filteredBookings.reduce((sum, b) => sum + (parseFloat(b.amountPaid) || 0), 0);
-  const totalFilteredOutflow = filteredExpenses.reduce((sum, e) => sum + (parseFloat(e.amount) || 0), 0);
-  const netFilteredProfit = totalFilteredIntake - totalFilteredOutflow;
+  const filterDaysCount = (() => {
+    if (filterMode === 'today') return 1;
+    if (filterMode === 'month') return Math.max(1, new Date().getDate());
+    if (filterMode === 'year') {
+      const startOfYear = `${currentYearStr}-01-01`;
+      return countDaysInclusive(startOfYear, todayStr);
+    }
+    if (filterMode === 'custom') return countDaysInclusive(customStartDate, customEndDate);
+    const allDates = [
+      ...filteredBookings.map((b) => String(b.checkIn || '').slice(0, 10)),
+      ...filteredExpenses.map((e) => String(e.date || '').slice(0, 10))
+    ].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    return allDates.length > 0 ? countDaysInclusive(allDates[0], todayStr) : 1;
+  })();
+
+  const analyticsFinancials = computeFinancialBreakdown({
+    bookings: filteredBookings,
+    expenses: filteredExpenses,
+    roomsDetails,
+    commissionSettings,
+    daysCount: filterDaysCount
+  });
+
+  const totalFilteredIntake = analyticsFinancials.grossIncome;
+  const totalFilteredOutflow = analyticsFinancials.totalExpenses;
+  const netFilteredProfit = analyticsFinancials.netProfit;
 
   // Build unified audit log rows for CSV export & table display
   const unifiedLogs = [
     ...filteredBookings.map(b => ({
       date: b.checkIn || b.createdAt,
       type: 'Stay Booking',
-      refId: b.id,
-      description: `Guest Stay: ${b.guestName} (Room ${b.room})`,
+      refId: b.manualId && b.manualId !== b.id ? `${b.id} (${b.manualId})` : b.id,
+      description: `Guest Stay: ${b.guestName} (${b.room ? `Room ${b.room}` : 'Unallotted'}) • ${b.bookingType || 'Booking'}`,
       category: 'Inflow',
       amount: b.amountPaid,
       paidVia: b.paidVia || 'Cash'
     })),
+    ...(analyticsFinancials.totalCommission > 0 ? [{
+      date: todayStr,
+      type: 'OYO Commission',
+      refId: `COMM-${filterMode.toUpperCase()}`,
+      description: `Guest Online (${analyticsFinancials.onlineBookingsCount} x ₹${analyticsFinancials.guestRate}) + PG/Staff (${analyticsFinancials.pgRoomsCount} rms x ₹${analyticsFinancials.pgRate} x ${filterDaysCount}d)`,
+      category: 'Commission',
+      amount: -analyticsFinancials.totalCommission,
+      paidVia: 'Portal Commission'
+    }] : []),
     ...filteredExpenses.map(e => ({
       date: e.date,
-      type: 'Daily Expense',
+      type: e.category === 'Salary Advance' ? 'Salary Advance' : 'Daily Expense',
       refId: e.id,
       description: `[${e.category}] ${e.description}`,
       category: 'Outflow',
@@ -411,7 +459,7 @@ export const SettingsView = () => {
     ...filteredBills.map(b => ({
       date: b.date,
       type: 'Issued Bill',
-      refId: b.id,
+      refId: b.billNumber || b.id,
       description: `Bill Statement: ${b.guestName} (Room ${b.roomNo})`,
       category: 'Billing',
       amount: b.total,
@@ -445,6 +493,7 @@ export const SettingsView = () => {
   const activeStaffCount = roomsDetails.filter(r => r.isStaffRoom).length;
   const activeSellableCount = Math.max(0, roomsList.length - activeStaffCount);
   const activeAvailableCount = Math.max(0, activeSellableCount - activeInHouseCount);
+  const activeInHouseSplit = formatGuestPgSplit(activeInHouseCount, activeStaffCount);
   const activeProperty = propertiesList.find(p => p.firmId === activePropertyId);
 
   return (
@@ -481,9 +530,9 @@ export const SettingsView = () => {
                 <span className="metric-card-label">In-House Now</span>
               </div>
               <div className="metric-card-value-row">
-                <span className="metric-card-value" style={{ color: '#d97706' }}>{activeInHouseCount}</span>
+                <span className="metric-card-value" style={{ color: '#d97706' }}>{activeInHouseSplit.shortLabel}</span>
               </div>
-              <div className="metric-card-footer"><span>Currently checked-in rooms</span></div>
+              <div className="metric-card-footer"><span>{activeStaffCount > 0 ? activeInHouseSplit.detailLabel : 'Currently checked-in rooms'}</span></div>
             </div>
             <div className="metric-card">
               <div className="metric-card-header">
@@ -496,12 +545,12 @@ export const SettingsView = () => {
             </div>
             <div className="metric-card">
               <div className="metric-card-header">
-                <span className="metric-card-label">Staff Quarters</span>
+                <span className="metric-card-label">PG / Staff Rooms</span>
               </div>
               <div className="metric-card-value-row">
                 <span className="metric-card-value">{activeStaffCount}</span>
               </div>
-              <div className="metric-card-footer"><span>Excluded from guest inventory</span></div>
+              <div className="metric-card-footer"><span>₹{commissionSettings?.pgCommission ?? 150}/day &bull; Non-sellable</span></div>
             </div>
           </div>
         </div>
@@ -631,11 +680,11 @@ export const SettingsView = () => {
             </div>
           </div>
 
-          {/* Filtered Metrics Summary */}
-          <div className="metrics-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          {/* Filtered 3-Stage Metrics Summary */}
+          <div className="metrics-row" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
             <div className="metric-card">
               <div className="metric-card-header">
-                <span className="metric-card-label">Filtered Intake</span>
+                <span className="metric-card-label">Booking Income (No Comm.)</span>
                 <div className="metric-icon-badge emerald">
                   <DollarSign size={15} />
                 </div>
@@ -647,13 +696,30 @@ export const SettingsView = () => {
               </div>
               <div className="metric-card-footer">
                 <span className="metric-status-dot emerald" />
-                <span>{filteredBookings.length} guest stay booking(s)</span>
+                <span>{filteredBookings.length} booking(s) ({analyticsFinancials.onlineBookingsCount} online)</span>
               </div>
             </div>
 
             <div className="metric-card">
               <div className="metric-card-header">
-                <span className="metric-card-label">Filtered Expenses</span>
+                <span className="metric-card-label">After OYO Commission</span>
+                <div className="metric-icon-badge indigo">
+                  <CreditCard size={15} />
+                </div>
+              </div>
+              <div className="metric-card-value-row">
+                <span className="metric-card-value" style={{ color: '#4338ca' }}>
+                  {formatCurrency(analyticsFinancials.netAfterCommission)}
+                </span>
+              </div>
+              <div className="metric-card-footer">
+                <span>−{formatCurrency(analyticsFinancials.totalCommission)} (₹{analyticsFinancials.guestRate}/online + ₹{analyticsFinancials.pgRate}/PG/d)</span>
+              </div>
+            </div>
+
+            <div className="metric-card">
+              <div className="metric-card-header">
+                <span className="metric-card-label">Expenses &amp; Advances</span>
                 <div className="metric-icon-badge rose">
                   <CreditCard size={15} />
                 </div>
@@ -665,13 +731,13 @@ export const SettingsView = () => {
               </div>
               <div className="metric-card-footer">
                 <span className="metric-status-dot rose" />
-                <span>{filteredExpenses.length} daily expense log(s)</span>
+                <span>{filteredExpenses.length} expense &amp; advance log(s)</span>
               </div>
             </div>
 
             <div className="metric-card">
               <div className="metric-card-header">
-                <span className="metric-card-label">Net Operational Profit</span>
+                <span className="metric-card-label">Final Net Profit</span>
                 <div className="metric-icon-badge blue">
                   <TrendingUp size={15} />
                 </div>
@@ -682,7 +748,7 @@ export const SettingsView = () => {
                 </span>
               </div>
               <div className="metric-card-footer">
-                <span>Intake minus operational outflow</span>
+                <span>After OYO commission &amp; expenses</span>
               </div>
             </div>
           </div>
@@ -832,10 +898,10 @@ export const SettingsView = () => {
                       onChange={(e) => setNewIsStaffRoom(e.target.checked)}
                       style={{ width: '16px', height: '16px', accentColor: '#7c3aed' }}
                     />
-                    <span>Mark as Staff Room (Non-Sellable Quarter)</span>
+                    <span>Mark as PG / Staff Room (₹{commissionSettings?.pgCommission ?? 150}/day • Non-Sellable)</span>
                   </label>
                   <span style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>
-                    Staff quarters are automatically deducted from sellable inventory.
+                    PG / Staff rooms are hidden from normal guest bookings and commissioned daily.
                   </span>
                 </div>
 
@@ -948,7 +1014,7 @@ export const SettingsView = () => {
                       onChange={(e) => setBulkIsStaffRoom(e.target.checked)}
                       style={{ width: '16px', height: '16px', accentColor: '#7c3aed' }}
                     />
-                    <span>Mark all as Staff Rooms (Non-Sellable)</span>
+                    <span>Mark all as PG / Staff Rooms (Non-Sellable)</span>
                   </label>
                 </div>
 
@@ -1663,6 +1729,79 @@ export const SettingsView = () => {
             </div>
           </div>
 
+          {/* OYO Commission Rates Configuration (Super Admin & Admin) */}
+          {(isSuperAdmin || isAdmin) && (
+            <div className="card-container" style={{ padding: '28px' }}>
+              <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px', fontFamily: 'var(--font-sans)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <DollarSign size={20} color="#4f46e5" /> OYO / Portal Commission Rates
+              </h2>
+              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+                Configure commission deductions for {activeProperty?.firmName || 'this property'}. Guest Room commission applies per online/OYO booking (Walk-in = ₹0). PG/Staff Room commission applies daily per PG room.
+              </p>
+
+              {commSuccess && (
+                <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', padding: '10px 14px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 700, marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <CheckCircle2 size={16} /> {commSuccess}
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const g = parseFloat(guestCommInput);
+                  const p = parseFloat(pgCommInput);
+                  if (Number.isNaN(g) || g < 0 || Number.isNaN(p) || p < 0) {
+                    showError('Invalid Rates', 'Commission rates must be 0 or greater.');
+                    return;
+                  }
+                  setSavingComm(true);
+                  const res = await updateCommissionSettings(g, p);
+                  setSavingComm(false);
+                  if (res?.success) {
+                    setCommSuccess(`Commission rates updated: ₹${g} Guest online booking, ₹${p} PG/Staff daily.`);
+                    setTimeout(() => setCommSuccess(''), 4000);
+                  } else {
+                    showError('Update Failed', res?.message || 'Failed to update commission rates.');
+                  }
+                }}
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', alignItems: 'end' }}
+              >
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label className="form-label">Guest Room Commission (₹ / online booking)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="form-input mono"
+                    value={guestCommInput}
+                    onChange={(e) => setGuestCommInput(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label className="form-label">PG / Staff Room Commission (₹ / room / day)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="form-input mono"
+                    value={pgCommInput}
+                    onChange={(e) => setPgCommInput(e.target.value)}
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn-main"
+                  disabled={savingComm}
+                  style={{ padding: '10px 18px', fontSize: '13px' }}
+                >
+                  {savingComm ? 'Saving...' : 'Save Commission Rates'}
+                </button>
+              </form>
+            </div>
+          )}
+
           {/* Security & Change Password Card */}
           <div className="card-container" style={{ padding: '28px' }}>
             <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px', fontFamily: 'var(--font-sans)', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2109,10 +2248,10 @@ export const SettingsView = () => {
                     onChange={(e) => setEditingRoom(prev => ({ ...prev, isStaffRoom: e.target.checked }))}
                     style={{ width: '16px', height: '16px', accentColor: '#7c3aed' }}
                   />
-                  <span>Mark as Staff Room (Quarters)</span>
+                  <span>Mark as PG / Staff Room</span>
                 </label>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  Staff quarters are deducted from sellable property inventory.
+                  PG / Staff rooms are hidden from normal guest bookings and commissioned daily at ₹{commissionSettings?.pgCommission ?? 150}/day.
                 </span>
               </div>
 

@@ -462,11 +462,17 @@ export const api = {
     }, 2, 'Failed to check in booking.');
   },
 
-  async allotRoom(bookingId, room, status = null, isGuaranteed = true) {
+  async allotRoom(bookingId, room, status = null, isGuaranteed = true, extra = {}) {
     return await apiFetch(`/bookings/${encodeURIComponent(bookingId)}/allot-room`, {
       method: 'POST',
-      body: JSON.stringify({ room, status, isGuaranteed })
+      body: JSON.stringify({ room, status, isGuaranteed, ...extra })
     }, 2, 'Failed to allot room.');
+  },
+
+  async markNoShow(bookingId) {
+    return await apiFetch(`/bookings/${encodeURIComponent(bookingId)}/no-show`, {
+      method: 'POST'
+    }, 2, 'Failed to mark booking as No-Show.');
   },
 
   async checkOutBooking(bookingId) {
@@ -680,6 +686,36 @@ export const api = {
     return await apiFetch('/system/night-audit', {
       method: 'POST'
     }, 2, 'Failed to execute night audit.');
+  },
+
+  // Commission Rates & Salary Advances
+  async getCommissionSettings() {
+    return await apiFetch('/system/commission-settings', {}, 2, 'Failed to fetch commission rates.');
+  },
+
+  async updateCommissionSettings(guestCommission, pgCommission) {
+    return await apiFetch('/system/commission-settings', {
+      method: 'POST',
+      body: JSON.stringify({ guestCommission, pgCommission })
+    }, 2, 'Failed to update commission rates.');
+  },
+
+  async getSalaryAdvances() {
+    return await apiFetch('/staff/salary-advances', {}, 2, 'Failed to fetch salary advances.');
+  },
+
+  async createSalaryAdvance(payload) {
+    return await apiFetch('/staff/salary-advances', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }, 2, 'Failed to log salary advance.');
+  },
+
+  async updateStaffSalary(staffId, payload) {
+    return await apiFetch(`/staff/salaries/${encodeURIComponent(staffId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }, 2, 'Failed to update monthly salary.');
   }
 };
 

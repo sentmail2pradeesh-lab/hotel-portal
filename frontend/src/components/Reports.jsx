@@ -6,6 +6,7 @@ import { ImportBookingsModal } from './ImportBookingsModal';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { exportToCSV, formatCurrency, localDateStr } from '../utils/formatters';
+import { computeFinancialBreakdown, countDaysInclusive, formatGuestPgSplit } from '../utils/commission';
 import { showSuccess, showWarning } from '../utils/toast';
 import {
   Download, BookOpen, FileText, Receipt, AlertCircle, Building2, Layers,
@@ -95,9 +96,10 @@ const SelectMark = ({ selected, color = '#f59e0b' }) => (
 );
 
 export const Reports = () => {
-  const { bookings, bills, expenses, propertiesList = [], activePropertyId, isSuperAdmin, isAdmin, isRegisterOpen } = useHotel();
+  const { bookings, bills, expenses, roomsDetails, commissionSettings, propertiesList = [], activePropertyId, isSuperAdmin, isAdmin, isRegisterOpen } = useHotel();
   const [reportType, setReportType] = useState('bookings');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [propSummaries, setPropSummaries] = useState([]);
   const [fromDate, setFromDate] = useState(() => `${localDateStr().slice(0, 8)}01`);
   const [toDate, setToDate] = useState(() => localDateStr());
   // Properties are all selected by default; this list holds the ones the user unticked
@@ -116,8 +118,14 @@ export const Reports = () => {
     if (!hasAllAccess) return Promise.resolve();
     setLoadingRecords(true);
     setLoadError('');
-    return api.getReportRecords()
-      .then((data) => { setAllRecords(data); })
+    return Promise.all([
+      api.getReportRecords(),
+      api.getAdminPropertiesSummary().catch(() => [])
+    ])
+      .then(([data, summary]) => {
+        setAllRecords(data);
+        if (Array.isArray(summary)) setPropSummaries(summary);
+      })
       .catch((err) => { setLoadError(err.message || 'Failed to load reports.'); })
       .finally(() => { setLoadingRecords(false); });
   }, [hasAllAccess]);
@@ -128,8 +136,16 @@ export const Reports = () => {
     let cancelled = false;
     setLoadingRecords(true);
     setLoadError('');
-    api.getReportRecords()
-      .then((data) => { if (!cancelled) setAllRecords(data); })
+    Promise.all([
+      api.getReportRecords(),
+      api.getAdminPropertiesSummary().catch(() => [])
+    ])
+      .then(([data, summary]) => {
+        if (!cancelled) {
+          setAllRecords(data);
+          if (Array.isArray(summary)) setPropSummaries(summary);
+        }
+      })
       .catch((err) => { if (!cancelled) setLoadError(err.message || 'Failed to load reports.'); })
       .finally(() => { if (!cancelled) setLoadingRecords(false); });
     return () => { cancelled = true; };
@@ -190,6 +206,41 @@ export const Reports = () => {
 
   const total = records.reduce((sum, item) => sum + report.amountOf(item), 0);
   const propertiesInResult = new Set(records.map((item) => item.firmId)).size;
+
+  const reportSummaryStats = useMemo(() => {
+    const inRange = (val) => {
+      if (!rangeIsValid) return false;
+      const d = dayOf(val);
+      return d >= fromDate && d <= toDate;
+    };
+    const rangeBookings = (sourceOf.bookings || []).filter((b) => !excludedSet.has(b.firmId) && inRange(b.checkIn));
+    const rangeExpenses = (sourceOf.expenses || []).filter((e) => !excludedSet.has(e.firmId) && inRange(e.date));
+    const daysCount = rangeIsValid ? countDaysInclusive(fromDate, toDate) : 1;
+
+    const selectedSummaries = hasAllAccess
+      ? propSummaries.filter((p) => !excludedSet.has(p.firmId))
+      : [];
+    const pgRoomsTotal = hasAllAccess && selectedSummaries.length > 0
+      ? selectedSummaries.reduce((sum, p) => sum + (p.pgRoomsCount || 0), 0)
+      : (roomsDetails || []).filter((r) => r.isStaffRoom).length;
+    const inHouseGuestsCount = selectedPropertyBookings.filter((b) => b.status === 'In-House' || b.status === 'Checked-In').length;
+
+    const syntheticPgRooms = Array.from({ length: pgRoomsTotal }, () => ({ isStaffRoom: true }));
+    const financial = computeFinancialBreakdown({
+      bookings: rangeBookings,
+      expenses: rangeExpenses,
+      roomsDetails: syntheticPgRooms,
+      commissionSettings,
+      daysCount
+    });
+
+    return {
+      ...financial,
+      daysCount,
+      pgRoomsTotal,
+      inHouseSplit: formatGuestPgSplit(inHouseGuestsCount, pgRoomsTotal)
+    };
+  }, [sourceOf, excludedSet, rangeIsValid, fromDate, toDate, hasAllAccess, propSummaries, roomsDetails, selectedPropertyBookings, commissionSettings]);
 
   const copyText = (text, label = 'Copied to clipboard') => {
     if (navigator.clipboard) {
@@ -399,6 +450,49 @@ export const Reports = () => {
         </div>
       </div>
 
+      {/* 3-Stage Revenue, OYO Commission & Guest + PG/Staff Split Banner */}
+      {rangeIsValid && (
+        <div style={{ ...card, marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>IN-HOUSE + PG ROOMS</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: '#0f172a', marginTop: 2 }}>
+              {reportSummaryStats.inHouseSplit.shortLabel}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>{reportSummaryStats.inHouseSplit.detailLabel}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#166534' }}>BOOKING INCOME (NO COMM.)</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#047857', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.grossIncome)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>{reportSummaryStats.onlineBookingsCount} online booking(s)</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#1e40af' }}>AFTER OYO COMMISSION</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#1d4ed8', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.netAfterCommission)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>
+              −{formatCurrency(reportSummaryStats.totalCommission)} ({reportSummaryStats.pgRoomsTotal} PG × {reportSummaryStats.daysCount}d)
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#9f1239' }}>EXPENSES &amp; ADVANCES</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#be123c', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.totalExpenses)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Selected range outflows</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: reportSummaryStats.netProfit >= 0 ? '#065f46' : '#991b1b' }}>FINAL NET PROFIT</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: reportSummaryStats.netProfit >= 0 ? '#047857' : '#dc2626', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.netProfit)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>After comm. &amp; expenses</div>
+          </div>
+        </div>
+      )}
+
       {/* Report type */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 16 }}>
         {Object.entries(REPORTS).map(([key, item]) => {
@@ -549,6 +643,49 @@ export const Reports = () => {
           </button>
         </div>
       </div>
+
+      {/* 3-Stage Revenue, OYO Commission & Guest + PG/Staff Split Banner */}
+      {rangeIsValid && (
+        <div style={{ ...card, marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>IN-HOUSE + PG ROOMS</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: '#0f172a', marginTop: 2 }}>
+              {reportSummaryStats.inHouseSplit.shortLabel}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>{reportSummaryStats.inHouseSplit.detailLabel}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#166534' }}>BOOKING INCOME (NO COMM.)</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#047857', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.grossIncome)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>{reportSummaryStats.onlineBookingsCount} online booking(s)</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#1e40af' }}>AFTER OYO COMMISSION</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#1d4ed8', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.netAfterCommission)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>
+              −{formatCurrency(reportSummaryStats.totalCommission)} ({reportSummaryStats.pgRoomsTotal} PG × {reportSummaryStats.daysCount}d)
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#9f1239' }}>EXPENSES &amp; ADVANCES</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: '#be123c', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.totalExpenses)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>Selected range outflows</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: reportSummaryStats.netProfit >= 0 ? '#065f46' : '#991b1b' }}>FINAL NET PROFIT</div>
+            <div className="mono" style={{ fontSize: 17, fontWeight: 800, color: reportSummaryStats.netProfit >= 0 ? '#047857' : '#dc2626', marginTop: 2 }}>
+              {formatCurrency(reportSummaryStats.netProfit)}
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>After comm. &amp; expenses</div>
+          </div>
+        </div>
+      )}
 
       {loadError && (
         <div style={{ marginTop: '12px', color: '#b91c1c', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>

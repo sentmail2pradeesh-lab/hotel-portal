@@ -234,7 +234,6 @@ const normalizeBookingStatus = (rawStatus, checkIn, checkOut, todayStr) => {
     if (low === 'confirmed' || low === 'upcoming' || low === 'booked' || low === 'reserved') return 'Upcoming';
   }
   if (checkOut < todayStr) return 'Completed';
-  if (checkIn <= todayStr && (checkOut > todayStr || checkIn === checkOut)) return 'In-House';
   return 'Upcoming';
 };
 

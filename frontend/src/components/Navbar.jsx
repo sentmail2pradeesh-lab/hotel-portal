@@ -98,7 +98,7 @@ export const Navbar = () => {
             />
           </div>
           <div className="sidebar-brand-text">
-            <div className="sidebar-brand-company">AZEN <span>VENTURES</span></div>
+            <div className="sidebar-brand-company">ASZEN <span>VENTURES</span></div>
             <div className="sidebar-brand-divider" />
             <div className="sidebar-brand-system">Hotel Operations Console</div>
           </div>

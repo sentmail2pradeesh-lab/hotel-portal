@@ -65,6 +65,10 @@ export const HotelProvider = ({ children }) => {
     Admin: { bookings: true, expenses: true, bills: true, guest_ids: true, reports: true, edit_rooms: true, shift_register: true },
     Manager: { bookings: true, guest_ids: true, expenses: false, bills: false, reports: true, edit_rooms: false, shift_register: false }
   });
+  const [commissionSettings, setCommissionSettings] = useState({
+    guestCommission: 324,
+    pgCommission: 150
+  });
   const [isImpersonating, setIsImpersonating] = useState(() => {
     return typeof window !== 'undefined' && Boolean(getSessionItem('super_admin_original_token'));
   });
@@ -204,6 +208,9 @@ export const HotelProvider = ({ children }) => {
         }
         if (data.featureToggles) {
           setFeatureToggles(data.featureToggles);
+        }
+        if (data.commissionSettings) {
+          setCommissionSettings(data.commissionSettings);
         }
         setIsServerConnected(true);
         // Requirement 22: Background Auto-archive check (throttled to once every 5 minutes)
@@ -810,6 +817,19 @@ export const HotelProvider = ({ children }) => {
     }
   };
 
+  const updateCommissionSettings = async (guestCommission, pgCommission) => {
+    try {
+      const res = await api.updateCommissionSettings(guestCommission, pgCommission);
+      setCommissionSettings({
+        guestCommission: res.guestCommission,
+        pgCommission: res.pgCommission
+      });
+      return { success: true, settings: res };
+    } catch (err) {
+      return { success: false, message: err.message || 'Failed to update commission rates.' };
+    }
+  };
+
   const impersonateUser = async (userId) => {
     try {
       const currentToken = getSessionItem('frontdesk_jwt_token');
@@ -930,10 +950,10 @@ export const HotelProvider = ({ children }) => {
     }
   };
 
-  const allotRoom = async (bookingId, room, status = null, isGuaranteed = true) => {
+  const allotRoom = async (bookingId, room, status = null, isGuaranteed = true, extra = {}) => {
     if (!checkRegisterOpen()) return;
     try {
-      const updated = await api.allotRoom(bookingId, room, status, isGuaranteed);
+      const updated = await api.allotRoom(bookingId, room, status, isGuaranteed, extra);
       setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
       refreshPropertyData();
       return updated;
@@ -941,6 +961,20 @@ export const HotelProvider = ({ children }) => {
       console.error('Failed to allot room:', err);
       showError(err.message || 'Failed to allot room.');
       throw err;
+    }
+  };
+
+  const markNoShow = async (bookingId) => {
+    if (!checkRegisterOpen()) return { success: false, message: 'Shift Register is Closed.' };
+    try {
+      const updated = await api.markNoShow(bookingId);
+      setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
+      refreshPropertyData();
+      return { success: true, booking: updated };
+    } catch (err) {
+      console.error('Failed to mark No-Show:', err);
+      showError(err.message || 'Failed to mark booking as No-Show.');
+      return { success: false, message: err.message || 'Failed to mark booking as No-Show.' };
     }
   };
 
@@ -1229,6 +1263,8 @@ export const HotelProvider = ({ children }) => {
         editCustomRoom,
         removeCustomRoom,
         featureToggles,
+        commissionSettings,
+        updateCommissionSettings,
         canAccess,
         updateRoleFeatureToggles,
         isSuperAdmin,
@@ -1249,6 +1285,7 @@ export const HotelProvider = ({ children }) => {
         confirmBooking,
         checkInBooking,
         allotRoom,
+        markNoShow,
         checkOutBooking,
         earlyCheckOutBooking,
         updateBooking,

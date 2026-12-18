@@ -3,7 +3,8 @@ import { api } from '../services/api';
 import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { useHotel } from '../context/HotelContext';
-import { localDateStr, formatCurrency, formatDate, confirmDouble, calculateNights, getAutoStayStatus, getWhatsAppUrl } from '../utils/formatters';
+import { localDateStr, formatCurrency, formatDate, confirmDouble, calculateNights, getAutoStayStatus, isPastNoShowBuffer, getWhatsAppUrl } from '../utils/formatters';
+import { formatGuestPgSplit } from '../utils/commission';
 import { IDCardViewerModal } from './IDCardViewerModal';
 import { EarlyCheckoutModal } from './EarlyCheckoutModal';
 import { BillInvoiceModal } from './BillInvoiceModal';
@@ -15,7 +16,7 @@ import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
   Plus, Search, Trash2, Edit2, CheckCircle2, BedDouble, PhoneCall,
   Clock, LogIn, LogOut, FileText, UserCheck, Mail, EyeOff, Calendar, Filter,
-  Users, ShieldCheck, AlertCircle, UploadCloud, X, MessageCircle
+  Users, ShieldCheck, AlertCircle, UploadCloud, X, MessageCircle, ArrowLeftRight, UserX
 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
@@ -33,8 +34,10 @@ export const Bookings = () => {
   const {
     bookings,
     roomsList,
+    roomsDetails,
     deleteBooking,
     checkInBooking,
+    markNoShow,
     checkOutBooking,
     earlyCheckOutBooking,
     addBill,
@@ -70,8 +73,11 @@ export const Bookings = () => {
   const [generatingBillBooking, setGeneratingBillBooking] = useState(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [allottingBooking, setAllottingBooking] = useState(null);
+  const [confirmNoShowId, setConfirmNoShowId] = useState(null);
   const todayStr = localDateStr();
-  const activeCode = (propertiesList || []).find(p => p.firmId === activePropertyId)?.propertyCode || currentUser?.propertyCode;
+  const activePropertyObj = (propertiesList || []).find(p => p.firmId === activePropertyId);
+  const activeCode = activePropertyObj?.propertyCode || currentUser?.propertyCode;
+  const checkInBufferMinutes = activePropertyObj?.checkinBufferMinutes || currentUser?.checkinBufferMinutes || 120;
 
   // Settle Outstanding Balance Before Checkout State (Requirements 7 & 11)
   const [settleCheckoutBooking, setSettleCheckoutBooking] = useState(null);
@@ -95,16 +101,19 @@ export const Bookings = () => {
 
   // Auto-calculated dynamic statuses for all bookings
   const bookingsWithAutoStatus = sourceBookings.map(b => {
-    const computed = getAutoStayStatus(b.checkIn, b.checkOut, b.status, 120, b.confirmedAt);
+    const computed = getAutoStayStatus(b.checkIn, b.checkOut, b.status, checkInBufferMinutes, b.confirmedAt);
     return { ...b, computedStatus: computed };
   });
 
-  // Section Groupings (Mutually exclusive: each non-hidden booking appears in exactly one category)
+  // Section Groupings (Mutually exclusive: In-House = checked-in only, Arriving Today = today's arrivals, Upcoming = all other confirmed)
   const inHouseStays = bookingsWithAutoStatus.filter(
     b => !b.isHidden && b.computedStatus === 'In-House'
   );
+  const arrivingTodayStays = bookingsWithAutoStatus.filter(
+    b => !b.isHidden && b.computedStatus === 'Upcoming' && String(b.checkIn || '').slice(0, 10) === todayStr
+  );
   const upcomingStays = bookingsWithAutoStatus.filter(
-    b => !b.isHidden && b.computedStatus === 'Upcoming'
+    b => !b.isHidden && b.computedStatus === 'Upcoming' && String(b.checkIn || '').slice(0, 10) !== todayStr
   );
   const completedStays = bookingsWithAutoStatus.filter(
     b => !b.isHidden && b.computedStatus === 'Completed'
@@ -254,10 +263,13 @@ export const Bookings = () => {
 
   const allCount = sourceBookings.filter(b => !b.isHidden).length;
   const inHouseCount = inHouseStays.length;
+  const arrivingTodayCount = arrivingTodayStays.length;
   const upcomingCount = upcomingStays.length;
   const completedCount = completedStays.length;
   const hiddenCount = hiddenBookings.length;
   const draftCount = draftStays.length;
+  const pgRoomsCount = !viewAll ? (roomsDetails || []).filter(r => r.isStaffRoom).length : 0;
+  const inHouseSplit = formatGuestPgSplit(inHouseCount, pgRoomsCount);
 
   const renderBookingGroup = (title, list) => {
     const filteredList = filterBySearch(list);
@@ -289,23 +301,33 @@ export const Bookings = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {filteredList.map((b) => {
             const isUpcoming = b.computedStatus === 'Upcoming';
+            const isArrivingToday = isUpcoming && String(b.checkIn || '').slice(0, 10) === todayStr;
             const isInHouse = b.computedStatus === 'In-House';
             const isCompleted = b.computedStatus === 'Completed';
-            // Archived (no check-in) stays can still be checked in until their checkout date passes
+            // No-Show stays can still be checked in until their checkout date passes
             const canCheckIn = isUpcoming || (b.computedStatus === 'Archived' && (b.checkOut || '') >= todayStr);
+            const canClickCardToEdit = (isInHouse || isArrivingToday) && !viewAll && isRegisterOpen;
+            const noShowUnlocked = isPastNoShowBuffer(b.checkIn, checkInBufferMinutes);
             const nights = calculateNights(b.checkIn, b.checkOut);
 
             return (
               <div
                 key={b.id}
                 className="card-container"
+                onClick={(e) => {
+                  if (!canClickCardToEdit) return;
+                  if (e.target.closest('button, a, input, select')) return;
+                  handleEdit(b);
+                }}
+                title={canClickCardToEdit ? 'Click anywhere on card to edit stay details' : undefined}
                 style={{
                   padding: '16px 20px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: '16px',
-                  borderLeft: b.isHidden ? '4px solid #f59e0b' : isInHouse ? '4px solid #10b981' : isCompleted ? '4px solid #a855f7' : '4px solid #0284c7',
+                  cursor: canClickCardToEdit ? 'pointer' : undefined,
+                  borderLeft: b.isHidden ? '4px solid #f59e0b' : isInHouse ? '4px solid #10b981' : isCompleted ? '4px solid #a855f7' : isArrivingToday ? '4px solid #f59e0b' : '4px solid #0284c7',
                   background: b.isHidden ? '#fffbeb' : '#ffffff'
                 }}
               >
@@ -542,7 +564,7 @@ export const Bookings = () => {
                         onClick={() => setAllottingBooking(b)}
                         title="Allot Room Suite & Check-In"
                       >
-                        <BedDouble size={13} /> Allot & Check-In
+                        <BedDouble size={13} /> Allot &amp; Check-In
                       </button>
                     ) : (
                       <button
@@ -556,16 +578,81 @@ export const Bookings = () => {
                     )
                   )}
 
-                  {/* Check-Out Button: Strictly ONLY for In-House guests (NOT upcoming) */}
+                  {/* Mark No-Show (Arriving Today: unlocked 2 hours after check-in time) */}
+                  {isArrivingToday && !b.isHidden && !viewAll && (
+                    confirmNoShowId === b.id ? (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#fff1f2', padding: '3px 7px', borderRadius: '6px', border: '1px solid #fecdd3' }}>
+                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#be123c' }}>No-Show?</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await markNoShow(b.id);
+                            setConfirmNoShowId(null);
+                            if (res?.success) {
+                              showSuccess('Marked No-Show', `${b.guestName} moved to No-Show tab.`);
+                            }
+                          }}
+                          style={{ padding: '3px 7px', fontSize: '10.5px', fontWeight: 700, border: 'none', borderRadius: '4px', background: '#dc2626', color: '#fff', cursor: 'pointer' }}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmNoShowId(null)}
+                          className="btn-sub"
+                          style={{ padding: '2px 6px', fontSize: '10.5px' }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-sub"
+                        disabled={!isRegisterOpen || !noShowUnlocked}
+                        onClick={() => setConfirmNoShowId(b.id)}
+                        style={{
+                          padding: '6px 10px',
+                          fontSize: '11px',
+                          whiteSpace: 'nowrap',
+                          color: noShowUnlocked ? '#be123c' : '#94a3b8',
+                          borderColor: noShowUnlocked ? '#fecdd3' : '#e2e8f0',
+                          background: noShowUnlocked ? '#fff1f2' : '#f8fafc',
+                          cursor: noShowUnlocked ? 'pointer' : 'not-allowed'
+                        }}
+                        title={
+                          noShowUnlocked
+                            ? 'Mark guest as No-Show and move to No-Show tab'
+                            : `Enabled after ${Math.round(checkInBufferMinutes / 60)}-hour check-in buffer (after 2:00 PM)`
+                        }
+                      >
+                        <UserX size={13} /> No-Show
+                      </button>
+                    )
+                  )}
+
+                  {/* Change Room + Check-Out Buttons for In-House guests */}
                   {isInHouse && !b.isHidden && !viewAll && (
-                    <button
-                      className="btn-action-checkout" style={{ whiteSpace: 'nowrap' }}
-                      disabled={!isRegisterOpen}
-                      onClick={() => handleCheckoutClick(b)}
-                      title="Check-Out Guest"
-                    >
-                      <LogOut size={13} /> Check-Out
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn-sub"
+                        disabled={!isRegisterOpen}
+                        onClick={() => setAllottingBooking(b)}
+                        style={{ padding: '6px 10px', fontSize: '11px', color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff', whiteSpace: 'nowrap' }}
+                        title="Switch guest to a different room (if current room has an issue)"
+                      >
+                        <ArrowLeftRight size={13} /> Change Room
+                      </button>
+                      <button
+                        className="btn-action-checkout" style={{ whiteSpace: 'nowrap' }}
+                        disabled={!isRegisterOpen}
+                        onClick={() => handleCheckoutClick(b)}
+                        title="Check-Out Guest"
+                      >
+                        <LogOut size={13} /> Check-Out
+                      </button>
+                    </>
                   )}
 
                   {/* Generate Bill Button (For In-House & Completed, Non-Hidden) */}
@@ -580,27 +667,31 @@ export const Bookings = () => {
                     </button>
                   )}
 
-                  {/* Edit & Delete Action Buttons (Super Admin / Admin) */}
-                  {!isCompleted && !isInHouse && (isSuperAdmin || isAdmin) && !viewAll && (
+                  {/* Edit & Delete Action Buttons */}
+                  {!isCompleted && !viewAll && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <button
-                        className="icon-btn"
-                        disabled={!isRegisterOpen}
-                        onClick={() => handleEdit(b)}
-                        title="Edit Stay Details"
-                      >
-                        <Edit2 size={14} />
-                      </button>
+                      {(isInHouse || isArrivingToday || isSuperAdmin || isAdmin) && (
+                        <button
+                          className="icon-btn"
+                          disabled={!isRegisterOpen}
+                          onClick={() => handleEdit(b)}
+                          title="Edit Stay Details"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                      )}
 
-                      <button
-                        className="icon-btn"
-                        style={{ color: '#e11d48' }}
-                        disabled={!isRegisterOpen}
-                        onClick={() => handleDelete(b.id, b.guestName)}
-                        title="Delete Stay Record"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      {!isInHouse && (isSuperAdmin || isAdmin) && (
+                        <button
+                          className="icon-btn"
+                          style={{ color: '#e11d48' }}
+                          disabled={!isRegisterOpen}
+                          onClick={() => handleDelete(b.id, b.guestName)}
+                          title="Delete Stay Record"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -655,31 +746,31 @@ export const Bookings = () => {
             </div>
           </div>
           <div className="metric-card-value-row">
-            <span className="metric-card-value" style={{ color: '#047857' }}>{inHouseCount}</span>
-            <span className="metric-tag-sub">Suites</span>
+            <span className="metric-card-value" style={{ color: '#047857' }}>{inHouseSplit.shortLabel}</span>
+            <span className="metric-tag-sub">{pgRoomsCount > 0 ? 'Guest + PG/Staff' : 'Suites'}</span>
           </div>
           <LogIn size={84} className="metric-watermark" style={{ color: '#047857' }} />
           <div className="metric-card-footer">
             <span className="metric-status-dot emerald" />
-            <span>Guests actively lodged on premises</span>
+            <span>{pgRoomsCount > 0 ? `${inHouseSplit.detailLabel} active tonight` : 'Checked-in guests currently lodged'}</span>
           </div>
         </div>
 
         <div className="metric-card with-watermark">
           <div className="metric-card-header">
-            <span className="metric-card-label">Upcoming Arrivals</span>
+            <span className="metric-card-label">Arriving Today / Upcoming</span>
             <div className="metric-icon-badge blue">
               <Clock size={15} />
             </div>
           </div>
           <div className="metric-card-value-row">
-            <span className="metric-card-value">{upcomingCount}</span>
-            <span className="metric-tag-sub">Bookings</span>
+            <span className="metric-card-value">{arrivingTodayCount}</span>
+            <span className="metric-tag-sub">Today ({upcomingCount} Later)</span>
           </div>
           <Clock size={84} className="metric-watermark" style={{ color: '#2563eb' }} />
           <div className="metric-card-footer">
             <span className="metric-status-dot blue" />
-            <span>Confirmed arrivals & reservations</span>
+            <span>Arriving today vs confirmed future stays</span>
           </div>
         </div>
 
@@ -719,6 +810,14 @@ export const Bookings = () => {
             <span className="tab-badge-count">{inHouseCount}</span>
           </button>
           <button
+            className={`booking-tab-btn ${activeTab === 'arriving-today' ? 'active' : ''}`}
+            onClick={() => setActiveTab('arriving-today')}
+            style={{ color: activeTab === 'arriving-today' ? undefined : '#b45309' }}
+          >
+            <Calendar size={15} /> Arriving Today
+            <span className="tab-badge-count" style={{ background: '#fef3c7', color: '#b45309' }}>{arrivingTodayCount}</span>
+          </button>
+          <button
             className={`booking-tab-btn upcoming ${activeTab === 'upcoming' ? 'active' : ''}`}
             onClick={() => setActiveTab('upcoming')}
           >
@@ -743,10 +842,10 @@ export const Bookings = () => {
           <button
             className={`booking-tab-btn ${activeTab === 'archived' ? 'active' : ''}`}
             onClick={() => setActiveTab('archived')}
-            style={{ color: '#64748b' }}
+            style={{ color: '#be123c' }}
           >
-            <Clock size={15} /> Archived
-            <span className="tab-badge-count" style={{ background: '#f1f5f9', color: '#475569' }}>{archivedStays.length}</span>
+            <UserX size={15} /> No-Show
+            <span className="tab-badge-count" style={{ background: '#ffe4e6', color: '#be123c' }}>{archivedStays.length}</span>
           </button>
           {cancelledStays.length > 0 && (
             <button
@@ -814,10 +913,11 @@ export const Bookings = () => {
             onChange={(e) => setActiveTab(e.target.value)}
           >
             <option value="in-house">In-House Stays ({inHouseCount})</option>
-            <option value="upcoming">Upcoming Reservations ({upcomingCount})</option>
+            <option value="arriving-today">Arriving Today ({arrivingTodayCount})</option>
+            <option value="upcoming">Upcoming Stays ({upcomingCount})</option>
             <option value="drafts">Drafts ({draftCount})</option>
             <option value="completed">Completed History ({completedCount})</option>
-            <option value="archived">Archived ({archivedStays.length})</option>
+            <option value="archived">No-Show ({archivedStays.length})</option>
             {cancelledStays.length > 0 && (
               <option value="cancelled">Cancelled ({cancelledStays.length})</option>
             )}
@@ -851,15 +951,23 @@ export const Bookings = () => {
               <div className="card-container" style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--text-secondary)' }}>
                 <LogIn size={36} color="#94a3b8" style={{ marginBottom: '8px' }} />
                 <p style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-main)', margin: '0 0 4px 0' }}>No In-House Guests Currently</p>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Check in guests from Upcoming Stays or click New Booking to register a walk-in.</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Check in guests from Arriving Today or click New Booking to register a walk-in.</p>
               </div>
             )}
-            {(activeTab === 'all' || activeTab === 'upcoming') && renderBookingGroup('Upcoming Stays & Reservations', upcomingStays)}
+            {(activeTab === 'all' || activeTab === 'arriving-today') && renderBookingGroup('Arriving Today (Awaiting Check-In)', arrivingTodayStays)}
+            {activeTab === 'arriving-today' && arrivingTodayStays.length === 0 && (
+              <div className="card-container" style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--text-secondary)' }}>
+                <Calendar size={36} color="#94a3b8" style={{ marginBottom: '8px' }} />
+                <p style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-main)', margin: '0 0 4px 0' }}>No Arrivals Scheduled for Today</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Confirmed bookings arriving today appear here until checked in or marked No-Show.</p>
+              </div>
+            )}
+            {(activeTab === 'all' || activeTab === 'upcoming') && renderBookingGroup('Upcoming Stays (Confirmed Future Arrivals)', upcomingStays)}
             {activeTab === 'upcoming' && upcomingStays.length === 0 && (
               <div className="card-container" style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--text-secondary)' }}>
                 <Clock size={36} color="#94a3b8" style={{ marginBottom: '8px' }} />
                 <p style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-main)', margin: '0 0 4px 0' }}>No Upcoming Reservations</p>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Future bookings will appear here.</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Future confirmed bookings will appear here.</p>
               </div>
             )}
             {(activeTab === 'all' || activeTab === 'drafts') && renderBookingGroup('Draft Bookings (Not Confirmed)', draftStays)}
@@ -878,7 +986,14 @@ export const Bookings = () => {
                 <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Checked-out guests will be listed in this history log.</p>
               </div>
             )}
-            {(activeTab === 'all' || activeTab === 'archived') && renderBookingGroup('Archived / Delayed Check-in Stays (Past Buffer)', archivedStays)}
+            {(activeTab === 'all' || activeTab === 'archived') && renderBookingGroup('No-Show Bookings', archivedStays)}
+            {activeTab === 'archived' && archivedStays.length === 0 && (
+              <div className="card-container" style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--text-secondary)' }}>
+                <UserX size={36} color="#94a3b8" style={{ marginBottom: '8px' }} />
+                <p style={{ fontWeight: 600, fontSize: '14px', color: 'var(--text-main)', margin: '0 0 4px 0' }}>No No-Show Bookings</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Arriving Today guests marked No-Show after the 2-hour buffer appear here.</p>
+              </div>
+            )}
             {(activeTab === 'all' || activeTab === 'cancelled') && renderBookingGroup('Cancelled Stays', cancelledStays)}
             {(activeTab === 'all' || activeTab === 'hidden') && isSuperAdmin && renderBookingGroup('Hidden Bookings / Early Released Slots', hiddenBookings)}
           </>

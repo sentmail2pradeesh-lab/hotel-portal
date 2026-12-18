@@ -10,9 +10,13 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
   const { allotRoom, isRegisterOpen, roomsList } = useHotel();
   const [availableRooms, setAvailableRooms] = useState([]);
   const [selectedRoom, setSelectedRoom] = useState('');
+  const [oldRoomIssue, setOldRoomIssue] = useState(false);
+  const [changeReason, setChangeReason] = useState('');
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const isAlreadyInHouse = booking?.status === 'In-House' || booking?.status === 'Checked-In';
 
   const isCurrentRoomInInventory = Boolean(
     booking?.room && roomsList && roomsList.includes(booking.room)
@@ -22,6 +26,8 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
     if (!isOpen || !booking) return;
 
     setSelectedRoom(isCurrentRoomInInventory ? booking.room : '');
+    setOldRoomIssue(false);
+    setChangeReason('');
     setErrorMsg('');
     setLoadingRooms(true);
 
@@ -65,7 +71,8 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
 
     try {
       const statusToSet = checkInImmediately ? 'In-House' : (booking.status || 'Upcoming');
-      await allotRoom(booking.id, selectedRoom, statusToSet, true);
+      const extra = isAlreadyInHouse ? { oldRoomIssue, reason: changeReason.trim() || undefined } : {};
+      await allotRoom(booking.id, selectedRoom, statusToSet, true, extra);
       onClose();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to allot room.');
@@ -285,9 +292,38 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
               </select>
             )}
             <p style={{ fontSize: '11.5px', color: '#64748b', margin: '6px 0 0' }}>
-              Only clean, unreserved rooms with zero date collisions are listed above.
+              Only clean, unreserved Guest rooms with zero date collisions are listed above.
             </p>
           </div>
+
+          {isAlreadyInHouse && booking.room && selectedRoom && selectedRoom !== booking.room && (
+            <div style={{
+              background: '#fff7ed',
+              border: '1px solid #fed7aa',
+              borderRadius: '8px',
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#9a3412', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={oldRoomIssue}
+                  onChange={(e) => setOldRoomIssue(e.target.checked)}
+                />
+                <span>Mark previous Room {booking.room} as Out of Order (room maintenance / issue)</span>
+              </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Reason for room change (e.g. AC issue, plumbing)..."
+                value={changeReason}
+                onChange={(e) => setChangeReason(e.target.value)}
+                style={{ fontSize: '12px', padding: '7px 10px' }}
+              />
+            </div>
+          )}
         </div>
 
         {/* Modal Footer */}
@@ -313,7 +349,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
             type="button"
             className="btn-primary"
             onClick={() => handleAllot(false)}
-            disabled={isSubmitting || !selectedRoom}
+            disabled={isSubmitting || !selectedRoom || (isAlreadyInHouse && selectedRoom === booking.room)}
             style={{
               padding: '8px 16px',
               fontSize: '13px',
@@ -325,24 +361,26 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
             }}
           >
             <CheckCircle2 size={14} />
-            {booking.room ? 'Update Room' : 'Assign Room'}
+            {isAlreadyInHouse ? 'Confirm Room Change' : (booking.room ? 'Update Room' : 'Assign Room')}
           </button>
-          <button
-            type="button"
-            className="btn-action-checkin"
-            onClick={() => handleAllot(true)}
-            disabled={isSubmitting || !selectedRoom}
-            style={{
-              padding: '8px 16px',
-              fontSize: '13px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <LogIn size={14} />
-            Assign & Check-In Now
-          </button>
+          {!isAlreadyInHouse && (
+            <button
+              type="button"
+              className="btn-action-checkin"
+              onClick={() => handleAllot(true)}
+              disabled={isSubmitting || !selectedRoom}
+              style={{
+                padding: '8px 16px',
+                fontSize: '13px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <LogIn size={14} />
+              Assign & Check-In Now
+            </button>
+          )}
         </div>
       </div>
     </div>

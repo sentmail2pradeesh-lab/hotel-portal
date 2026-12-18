@@ -4,6 +4,7 @@ import { computeMonthBreakdown } from '../utils/paymentBreakdown';
 import { PaymentBreakdownBar } from './PaymentBreakdownBar';
 import { MyPropertiesStrip } from './MyPropertiesStrip';
 import { localDateStr, formatCurrency, formatDate, exportToCSV } from '../utils/formatters';
+import { computeFinancialBreakdown, formatGuestPgSplit } from '../utils/commission';
 import { api } from '../services/api';
 import { showWarning } from '../utils/toast';
 import { backdropCloseProps } from '../utils/modalBackdrop';
@@ -41,6 +42,8 @@ export const Overview = () => {
     currentUser,
     isRegisterOpen,
     bookings,
+    expenses,
+    commissionSettings,
     roomsList,
     roomsDetails,
     editCustomRoom,
@@ -151,18 +154,24 @@ export const Overview = () => {
     if (adminSummary?.totals) return adminSummary.totals;
     const total_props = summaryProps.length;
     const total_rooms = summaryProps.reduce((acc, p) => acc + (p.totalRooms || p.total_rooms || 0), 0);
+    const total_pg_rooms = summaryProps.reduce((acc, p) => acc + (p.pgRoomsCount || 0), 0);
     const occupied_rooms = summaryProps.reduce((acc, p) => acc + (p.occupiedRooms || p.occupied_rooms || 0), 0);
     const total_revenue = summaryProps.reduce((acc, p) => acc + (p.revenue || p.monthlyIncome || p.todayIncome || 0), 0);
+    const total_commission = summaryProps.reduce((acc, p) => acc + (p.monthlyCommission || 0), 0);
+    const net_after_commission = total_revenue - total_commission;
     const total_expenses = summaryProps.reduce((acc, p) => acc + (p.expenses || p.monthlyExpense || p.todayExpense || 0), 0);
     const occupancy_rate = total_rooms > 0 ? Math.round((occupied_rooms / total_rooms) * 100) : 0;
     return {
       total_properties: total_props,
       total_rooms,
+      total_pg_rooms,
       occupied_rooms,
       occupancy_rate,
       total_revenue,
+      total_commission,
+      net_after_commission,
       total_expenses,
-      net_revenue: total_revenue - total_expenses
+      net_revenue: net_after_commission - total_expenses
     };
   }, [adminSummary, summaryProps]);
 
@@ -254,6 +263,34 @@ export const Overview = () => {
   const sellableInventory = Math.max(0, totalRoomsCount - staffRoomsCount);
   const inHouseRoomsCount = inHouseRoomsSet.size;
   const availableRoomsCount = Math.max(0, sellableInventory - inHouseRoomsCount);
+  const inHouseSplit = formatGuestPgSplit(inHouseRoomsCount, staffRoomsCount);
+
+  // Daily & Monthly 3-stage Financial Breakdown (Gross -> After OYO Commission -> Net Profit after Expenses)
+  const todayFinancials = useMemo(() => {
+    const todaysBookings = bookings.filter((b) => String(b.checkIn || '').slice(0, 10) === todayStr);
+    const todaysExpenses = (expenses || []).filter((e) => String(e.date || '').slice(0, 10) === todayStr);
+    return computeFinancialBreakdown({
+      bookings: todaysBookings,
+      expenses: todaysExpenses,
+      roomsDetails,
+      commissionSettings,
+      daysCount: 1
+    });
+  }, [bookings, expenses, roomsDetails, commissionSettings, todayStr]);
+
+  const monthFinancials = useMemo(() => {
+    const monthPrefix = todayStr.slice(0, 7);
+    const monthBookings = bookings.filter((b) => String(b.checkIn || '').slice(0, 7) === monthPrefix);
+    const monthExpenses = (expenses || []).filter((e) => String(e.date || '').slice(0, 7) === monthPrefix);
+    const daysElapsed = Math.max(1, today.getDate());
+    return computeFinancialBreakdown({
+      bookings: monthBookings,
+      expenses: monthExpenses,
+      roomsDetails,
+      commissionSettings,
+      daysCount: daysElapsed
+    });
+  }, [bookings, expenses, roomsDetails, commissionSettings, todayStr, today]);
 
   // Fully Paid / Pre-paid rooms
   const fullyPaidPrepaidRoomsCount = useMemo(() => {
@@ -499,10 +536,14 @@ export const Overview = () => {
                 <div className="metric-icon-badge amber"><Users size={15} /></div>
               </div>
               <div className="metric-card-value-row">
-                <span className="metric-card-value" style={{ color: '#d97706' }}>{summaryTotals.occupied_rooms}</span>
-                <span className="metric-tag-pill active">In-House</span>
+                <span className="metric-card-value" style={{ color: '#d97706' }}>
+                  {formatGuestPgSplit(summaryTotals.occupied_rooms, summaryTotals.total_pg_rooms).shortLabel}
+                </span>
+                <span className="metric-tag-pill active">{summaryTotals.total_pg_rooms > 0 ? 'Guest + PG' : 'In-House'}</span>
               </div>
-              <div className="metric-card-footer"><span>Currently checked-in</span></div>
+              <div className="metric-card-footer">
+                <span>{formatGuestPgSplit(summaryTotals.occupied_rooms, summaryTotals.total_pg_rooms).detailLabel}</span>
+              </div>
             </div>
 
             <div className="metric-card">
@@ -527,7 +568,9 @@ export const Overview = () => {
                   {formatCurrency(summaryTotals.total_revenue)}
                 </span>
               </div>
-              <div className="metric-card-footer"><span>All collections</span></div>
+              <div className="metric-card-footer">
+                <span>After Comm.: {formatCurrency(summaryTotals.net_after_commission)}</span>
+              </div>
             </div>
 
             <div className="metric-card">
@@ -540,7 +583,7 @@ export const Overview = () => {
                   {formatCurrency(summaryTotals.total_expenses)}
                 </span>
               </div>
-              <div className="metric-card-footer"><span>Operational outlays</span></div>
+              <div className="metric-card-footer"><span>Outlays &amp; advances</span></div>
             </div>
 
             <div className="metric-card">
@@ -553,7 +596,7 @@ export const Overview = () => {
                   {formatCurrency(summaryTotals.net_revenue)}
                 </span>
               </div>
-              <div className="metric-card-footer"><span>Net operating profit</span></div>
+              <div className="metric-card-footer"><span>After comm. &amp; expenses</span></div>
             </div>
           </div>
 
@@ -625,15 +668,15 @@ export const Overview = () => {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', padding: '10px', background: '#ffffff', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
                       <div style={{ textAlign: 'center' }}>
                         <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Rooms</div>
-                        <div style={{ fontSize: '14px', fontWeight: 700 }}>{p.totalRooms ?? p.total_rooms ?? 0}</div>
+                        <div style={{ fontSize: '14px', fontWeight: 700 }}>{p.totalRooms ?? p.total_rooms ?? 0}{(p.pgRoomsCount || 0) > 0 ? `+${p.pgRoomsCount}` : ''}</div>
                       </div>
                       <div style={{ textAlign: 'center' }}>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Occupied</div>
-                        <div style={{ fontSize: '14px', fontWeight: 700, color: '#d97706' }}>{p.occupiedRooms ?? p.occupied_rooms ?? 0}</div>
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>In-House + PG</div>
+                        <div style={{ fontSize: '14px', fontWeight: 700, color: '#d97706' }}>{formatGuestPgSplit(p.occupiedRooms ?? p.occupied_rooms ?? 0, p.pgRoomsCount || 0).shortLabel}</div>
                       </div>
                       <div style={{ textAlign: 'center' }}>
-                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Occupancy</div>
-                        <div style={{ fontSize: '14px', fontWeight: 700, color: '#4f46e5' }}>{p.occupancyRate ?? p.occupancy_rate ?? 0}%</div>
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>After Comm.</div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#4f46e5' }}>{formatCurrency(p.monthlyNetAfterCommission ?? p.monthlyIncome ?? 0)}</div>
                       </div>
                     </div>
                   </div>
@@ -843,7 +886,7 @@ export const Overview = () => {
               </div>
             </div>
 
-            {/* Metric 2: In-House Stays */}
+            {/* Metric 2: In-House Stays (Guest + PG/Staff split e.g. 11 + 3) */}
             <div className="metric-card">
               <div className="metric-card-header">
                 <span className="metric-card-label">In-House Stays</span>
@@ -852,11 +895,12 @@ export const Overview = () => {
                 </div>
               </div>
               <div className="metric-card-value-row">
-                <span className="metric-card-value">{inHouseRoomsCount}</span>
+                <span className="metric-card-value">{inHouseSplit.shortLabel}</span>
+                {staffRoomsCount > 0 && <span className="metric-tag-pill neutral">Guest + PG</span>}
               </div>
               <div className="metric-card-footer">
                 <span className="metric-status-dot amber" />
-                <span>Active guest suites</span>
+                <span>{staffRoomsCount > 0 ? inHouseSplit.detailLabel : 'Active guest suites'}</span>
               </div>
             </div>
 
@@ -941,6 +985,65 @@ export const Overview = () => {
               </div>
               <div className="metric-card-footer">
                 <span>Instant bookings</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 2B. TODAY & THIS MONTH 3-STAGE REVENUE BREAKDOWN (Gross -> After OYO Commission -> Net Profit) */}
+          <div className="pro-card" style={{ padding: '18px 20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h3 className="pro-card-title" style={{ margin: 0 }}>
+                  Today&apos;s Revenue &amp; Commission Breakdown ({formattedToday})
+                </h3>
+                <p className="pro-card-subtitle" style={{ margin: '2px 0 0' }}>
+                  Rates: ₹{todayFinancials.guestRate}/online guest booking (Walk-in ₹0) &bull; ₹{todayFinancials.pgRate}/PG staff room/day
+                </p>
+              </div>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: '#475569', background: '#f1f5f9', padding: '5px 10px', borderRadius: '8px' }}>
+                Month-to-date Net Profit: <strong style={{ color: monthFinancials.netProfit >= 0 ? '#047857' : '#dc2626' }}>{formatCurrency(monthFinancials.netProfit)}</strong>
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+              <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '12px 14px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#166534' }}>1. BOOKING INCOME (BEFORE COMM.)</div>
+                <div className="mono" style={{ fontSize: '20px', fontWeight: 800, color: '#047857', marginTop: '4px' }}>
+                  {formatCurrency(todayFinancials.grossIncome)}
+                </div>
+                <div style={{ fontSize: '11px', color: '#15803d', marginTop: '2px' }}>
+                  {todayFinancials.onlineBookingsCount} online + {todayFinancials.walkInBookingsCount} walk-in today
+                </div>
+              </div>
+
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '12px 14px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e40af' }}>2. AFTER OYO COMMISSION</div>
+                <div className="mono" style={{ fontSize: '20px', fontWeight: 800, color: '#1d4ed8', marginTop: '4px' }}>
+                  {formatCurrency(todayFinancials.netAfterCommission)}
+                </div>
+                <div style={{ fontSize: '11px', color: '#1e40af', marginTop: '2px' }}>
+                  −{formatCurrency(todayFinancials.guestCommission)} Guest &bull; −{formatCurrency(todayFinancials.pgCommission)} PG ({staffRoomsCount} rms)
+                </div>
+              </div>
+
+              <div style={{ background: '#fff1f2', border: '1px solid #fecdd3', borderRadius: '10px', padding: '12px 14px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#9f1239' }}>3. EXPENSES &amp; SALARY ADVANCES</div>
+                <div className="mono" style={{ fontSize: '20px', fontWeight: 800, color: '#be123c', marginTop: '4px' }}>
+                  {formatCurrency(todayFinancials.totalExpenses)}
+                </div>
+                <div style={{ fontSize: '11px', color: '#9f1239', marginTop: '2px' }}>
+                  Today&apos;s cash outflows deducted
+                </div>
+              </div>
+
+              <div style={{ background: todayFinancials.netProfit >= 0 ? '#ecfdf5' : '#fef2f2', border: `1.5px solid ${todayFinancials.netProfit >= 0 ? '#10b981' : '#f87171'}`, borderRadius: '10px', padding: '12px 14px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: todayFinancials.netProfit >= 0 ? '#065f46' : '#991b1b' }}>4. TODAY&apos;S FINAL NET PROFIT</div>
+                <div className="mono" style={{ fontSize: '20px', fontWeight: 800, color: todayFinancials.netProfit >= 0 ? '#047857' : '#dc2626', marginTop: '4px' }}>
+                  {formatCurrency(todayFinancials.netProfit)}
+                </div>
+                <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
+                  Month After Comm.: {formatCurrency(monthFinancials.netAfterCommission)}
+                </div>
               </div>
             </div>
           </div>
@@ -1180,11 +1283,11 @@ export const Overview = () => {
                     <div className="donut-breakdown-item">
                       <div className="donut-breakdown-name">
                         <span className="chart-legend-dot" style={{ background: '#94a3b8' }} />
-                        <span>Staff Quarter</span>
+                        <span>PG / Staff Room</span>
                       </div>
                       <div className="donut-breakdown-values">
                         <span className="donut-breakdown-count">{staffRoomsCount}</span>
-                        <span className="donut-breakdown-pct">-</span>
+                        <span className="donut-breakdown-pct">₹{todayFinancials.pgRate}/d</span>
                       </div>
                     </div>
                   </div>
@@ -1311,7 +1414,7 @@ export const Overview = () => {
                     </span>
                     <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#475569' }}>
                       <span className="chart-legend-dot" style={{ background: '#94a3b8' }} />
-                      Staff Quarter ({staffRoomsCount})
+                      PG / Staff ({staffRoomsCount})
                     </span>
                   </div>
                 </div>
@@ -1333,7 +1436,7 @@ export const Overview = () => {
                           let statusText = 'Available';
                           if (isStaff) {
                             statusClass = 'staff';
-                            statusText = 'Staff';
+                            statusText = 'PG/Staff';
                           } else if (isOccupied) {
                             statusClass = 'in-house';
                             statusText = activeBooking?.guestName ? 'In-House' : 'Occupied';
@@ -1526,10 +1629,10 @@ export const Overview = () => {
                   }}>
                     <div>
                       <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>
-                        Designate as Staff Quarter
+                        Designate as PG / Staff Room
                       </div>
                       <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                        Staff rooms are deducted from sellable property inventory.
+                        Hidden from guest bookings; commissioned daily at ₹{todayFinancials.pgRate}/day and shown in Guest + PG/Staff reports.
                       </div>
                     </div>
 

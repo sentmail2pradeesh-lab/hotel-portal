@@ -235,6 +235,8 @@ class AllotRoomRequest(BaseModel):
     room: str
     status: Optional[str] = None
     isGuaranteed: Optional[bool] = True
+    oldRoomIssue: Optional[bool] = False
+    reason: Optional[str] = None
 
 class EarlyCheckoutRequest(BaseModel):
     createHiddenSlot: bool = True
@@ -393,6 +395,24 @@ class ManagerUpdateRequest(BaseModel):
 class FeatureToggleRequest(BaseModel):
     role: str
     features: dict
+
+class CommissionSettingsRequest(BaseModel):
+    guestCommission: float = 324.0
+    pgCommission: float = 150.0
+
+class SalaryAdvanceCreateRequest(BaseModel):
+    staffId: str
+    staffName: str
+    staffRole: str
+    monthlySalary: Optional[float] = None
+    amount: float
+    date: str
+    notes: Optional[str] = None
+
+class StaffSalaryUpdateRequest(BaseModel):
+    staffName: str
+    staffRole: str
+    monthlySalary: float
 
 class ChangePasswordRequest(BaseModel):
     currentPassword: str

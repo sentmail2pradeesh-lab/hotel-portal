@@ -857,7 +857,7 @@ def test_bulk_import_bookings(client):
     first_bk, second_bk = data["importedBookings"]
     assert first_bk["id"] != second_bk["id"]
     assert first_bk["paymentStatus"] == "Fully Paid"
-    assert first_bk["status"] == "In-House"
+    assert first_bk["status"] == "Upcoming"
     assert second_bk["paymentStatus"] == "Unpaid"
     assert second_bk["amountPaid"] == 0.0
     assert second_bk["totalAmount"] == 3600.0
@@ -1210,6 +1210,146 @@ def test_pdf_parse_and_bulk_import_all_models(client):
     assert exp_import.json()["importedCount"] == 1
     assert exp_import.json()["skippedDuplicatesCount"] == 1
     assert exp_import.json()["importedExpenses"][0]["id"] == "VCH-901"
+
+
+def test_commissions_noshow_room_swap_and_salary_advances(client):
+    """Verify OYO commission math (324 online guest / 150 PG daily), No-Show buffer, In-House Change Room, and Salary Advances."""
+    admin_login = client.post("/api/auth/manager/login", json={
+        "identity": "superadmin_test@hotel.com",
+        "password": "AdminPassword123"
+    })
+    token = admin_login.json()["token"]
+    prop_res = client.post("/api/properties", json={"firmName": "Commission Ops Hotel", "propertyCode": "COM1"}, headers={"Authorization": f"Bearer {token}"})
+    assert prop_res.status_code == 200
+    firm_id = prop_res.json()["firmId"]
+    headers = {"Authorization": f"Bearer {token}", "X-Property-ID": firm_id}
+
+    # Mark 2 rooms as PG / Staff rooms
+    for pg_rm in ["101", "102"]:
+        r_upd = client.put(f"/api/rooms/{pg_rm}", json={"roomNumber": pg_rm, "roomType": "Standard", "isStaffRoom": True}, headers=headers)
+        assert r_upd.status_code == 200
+
+    # Default commission settings: 324 guest / 150 PG
+    comm_get = client.get("/api/system/commission-settings", headers=headers)
+    assert comm_get.status_code == 200
+    assert comm_get.json()["guestCommission"] == 324.0
+    assert comm_get.json()["pgCommission"] == 150.0
+
+    # Create 1 Walk-in booking + 1 OYO online booking today, plus 1 overdue booking for No-Show
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    yesterday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    tomorrow_str = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    walkin_bk = client.post("/api/bookings", json={
+        "guestName": "Walkin Guest",
+        "room": "103",
+        "checkIn": today_str,
+        "checkOut": tomorrow_str,
+        "amountPaid": 2000.0,
+        "paidVia": "Cash",
+        "bookingType": "Walk-in",
+        "status": "In-House",
+        "idCardType": "Aadhaar Card"
+    }, headers=headers)
+    assert walkin_bk.status_code == 200
+    inhouse_id = walkin_bk.json()["id"]
+
+    oyo_bk = client.post("/api/bookings", json={
+        "guestName": "OYO Online Guest",
+        "room": "104",
+        "checkIn": today_str,
+        "checkOut": tomorrow_str,
+        "amountPaid": 1500.0,
+        "paidVia": "Online Pre-paid",
+        "bookingType": "OYO",
+        "status": "Upcoming",
+        "idCardType": "Aadhaar Card"
+    }, headers=headers)
+    assert oyo_bk.status_code == 200
+
+    overdue_bk = client.post("/api/bookings", json={
+        "guestName": "Late Guest",
+        "room": "105",
+        "checkIn": yesterday_str,
+        "checkOut": tomorrow_str,
+        "amountPaid": 1000.0,
+        "paidVia": "Cash",
+        "bookingType": "Walk-in",
+        "status": "Upcoming",
+        "idCardType": "Aadhaar Card"
+    }, headers=headers)
+    assert overdue_bk.status_code == 200
+    overdue_id = overdue_bk.json()["id"]
+
+    # Overdue arriving stay can be marked No-Show -> becomes Archived and frees room 105
+    noshow_res = client.post(f"/api/bookings/{overdue_id}/no-show", headers=headers)
+    assert noshow_res.status_code == 200, noshow_res.text
+    assert noshow_res.json()["status"] == "Archived"
+    assert noshow_res.json()["room"] is None
+
+    # In-House Change Room with oldRoomIssue=True frees Room 103 as Out of Order and moves guest to 105
+    swap_res = client.post(f"/api/bookings/{inhouse_id}/allot-room", json={
+        "room": "105",
+        "status": "In-House",
+        "oldRoomIssue": True,
+        "reason": "AC cooling issue"
+    }, headers=headers)
+    assert swap_res.status_code == 200, swap_res.text
+    assert swap_res.json()["room"] == "105"
+
+    sync_data = client.get("/api/sync", headers=headers).json()
+    rm103 = next(r for r in sync_data["roomDetails"] if r["roomNumber"] == "103")
+    rm105 = next(r for r in sync_data["roomDetails"] if r["roomNumber"] == "105")
+    assert rm103["cleanlinessStatus"] == "Out of Order"
+    assert rm105["isOccupied"] is True
+
+    # Summary checks: today online count = 1 (324) + 2 PG rooms (300) = 624 todayCommission
+    summaries = client.get("/api/admin/properties-summary", headers={"Authorization": f"Bearer {token}"}).json()
+    com_prop = next(p for p in summaries if p["firmId"] == firm_id)
+    assert com_prop["pgRoomsCount"] == 2
+    assert com_prop["todayIncome"] == 3500.0
+    assert com_prop["todayCommission"] == 624.0
+    assert com_prop["todayNetAfterCommission"] == 2876.0
+
+    # Salary Advance for Front Desk Rahul: Total Salary 1000, Advance 500 -> Remaining 500 & logged in Expenses
+    emp_res = client.post(f"/api/properties/{firm_id}/employees", json={"name": "Rahul", "role": "Front Desk"}, headers=headers)
+    assert emp_res.status_code == 200
+    rahul_id = emp_res.json()["id"]
+
+    adv_res = client.post("/api/staff/salary-advances", json={
+        "staffId": rahul_id,
+        "staffName": "Rahul",
+        "staffRole": "Front Desk",
+        "monthlySalary": 1000.0,
+        "amount": 500.0,
+        "date": today_str,
+        "notes": "Advance before salary date"
+    }, headers=headers)
+    assert adv_res.status_code == 200, adv_res.text
+    assert adv_res.json()["expense"]["category"] == "Salary Advance"
+    assert adv_res.json()["expense"]["amount"] == 500.0
+
+    sal_list = client.get("/api/staff/salary-advances", headers=headers).json()
+    rahul_row = next(s for s in sal_list["staff"] if s["staffId"] == rahul_id)
+    assert rahul_row["monthlySalary"] == 1000.0
+    assert rahul_row["advanceTaken"] == 500.0
+    assert rahul_row["remainingSalary"] == 500.0
+
+    # Super Admin cannot receive salary advance
+    super_adv = client.post("/api/staff/salary-advances", json={
+        "staffId": "sup1",
+        "staffName": "Arun Raj",
+        "staffRole": "Super Admin",
+        "amount": 500.0,
+        "date": today_str
+    }, headers=headers)
+    assert super_adv.status_code == 400
+
+    # Update commission rates dynamically in Settings API
+    upd_comm = client.post("/api/system/commission-settings", json={"guestCommission": 400.0, "pgCommission": 200.0}, headers=headers)
+    assert upd_comm.status_code == 200
+    assert upd_comm.json()["guestCommission"] == 400.0
+    assert upd_comm.json()["pgCommission"] == 200.0
 
 
 

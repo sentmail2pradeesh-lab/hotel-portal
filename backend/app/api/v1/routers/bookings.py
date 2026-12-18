@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
@@ -17,7 +17,9 @@ from backend.app.core.security import (
     confidential_access_allowed
 )
 from backend.app.core.formatters import derive_payment_status, format_booking_response
-from backend.app.services.booking_service import generate_next_booking_id, BookingService
+from backend.app.services.booking_service import (
+    BOOKING_WRITE_LOCK, generate_next_booking_id, BookingService
+)
 from backend.app.services.audit_service import log_audit_event
 from backend.app.services.event_bus import broadcast_sync
 
@@ -96,139 +98,141 @@ def create_booking(
 ):
     if req.isConfidential and not confidential_access_allowed(authorization, db):
         raise HTTPException(status_code=403, detail="You do not have access to create hidden bookings.")
-    booking_id = None
-    if req.id:
-        existing = db.query(BookingModel).filter(BookingModel.id == req.id).first()
-        if not existing:
-            booking_id = req.id
+    with BOOKING_WRITE_LOCK:
+        booking_id = None
+        if req.id:
+            existing = db.query(BookingModel).filter(BookingModel.id == req.id).first()
+            if not existing:
+                booking_id = req.id
 
-    if not booking_id:
-        booking_id = generate_next_booking_id(db)
+        if not booking_id:
+            booking_id = generate_next_booking_id(db)
 
-    now_iso = datetime.utcnow().isoformat() + "Z"
-    effective_booking_type = req.bookingType or ("Online Pre-paid" if req.isPrepaid else "Walk-in")
-    effective_is_prepaid = bool(req.isPrepaid or (effective_booking_type == "Online Pre-paid"))
+        now_iso = datetime.utcnow().isoformat() + "Z"
+        effective_booking_type = req.bookingType or ("Online Pre-paid" if req.isPrepaid else "Walk-in")
+        effective_is_prepaid = bool(req.isPrepaid or (effective_booking_type == "Online Pre-paid"))
 
-    effective_is_guaranteed = bool(
-        req.isGuaranteed or
-        effective_is_prepaid or
-        (req.paidVia in ["UPI", "Credit Card", "Debit Card", "Net Banking"] and req.amountPaid and req.amountPaid > 0)
-    )
-
-    if (req.amountPaid is not None and req.amountPaid < 0) or (req.totalAmount is not None and req.totalAmount < 0):
-        raise HTTPException(status_code=400, detail="Booking monetary amounts cannot be negative.")
-    if (req.adults is not None and req.adults < 0) or (req.children is not None and req.children < 0) or (req.guestCount is not None and req.guestCount < 0):
-        raise HTTPException(status_code=400, detail="Guest counts cannot be negative.")
-
-    adults_cnt = req.adults if (req.adults is not None and req.adults > 0) else 1
-    children_cnt = req.children if (req.children is not None and req.children >= 0) else 0
-    total_guest_cnt = req.guestCount if (req.guestCount is not None and req.guestCount > 0) else (adults_cnt + children_cnt)
-
-    is_draft = (req.status == "Draft")
-
-    clean_in = (req.checkIn or "").strip()
-    clean_out = (req.checkOut or "").strip()
-    if not clean_in or not clean_out:
-        raise HTTPException(status_code=400, detail="Check-in and check-out dates are mandatory.")
-    if clean_out <= clean_in:
-        raise HTTPException(status_code=400, detail="Check-out date must be strictly after check-in date.")
-
-    allocated_room = req.room.strip() if (req.room and req.room.strip()) else ""
-    if (req.status or "Upcoming") in ["In-House", "Checked-In"] and not allocated_room:
-        raise HTTPException(status_code=400, detail="Cannot create an In-House stay without an allotted room suite.")
-    if allocated_room and not is_draft:
-        room_rec = db.query(RoomModel).filter(
-            RoomModel.firm_id == current_user.firm_id,
-            RoomModel.room_number == allocated_room
-        ).first()
-        if not room_rec:
-            raise HTTPException(status_code=400, detail=f"Room suite '{allocated_room}' does not exist in property inventory.")
-        if room_rec.is_staff_room:
-            raise HTTPException(status_code=400, detail=f"Room '{allocated_room}' is a designated staff room and cannot be assigned to guests.")
-
-        BookingService.check_room_collision_with_lock(
-            db=db,
-            firm_id=current_user.firm_id,
-            room=allocated_room,
-            check_in=clean_in,
-            check_out=clean_out
+        effective_is_guaranteed = bool(
+            req.isGuaranteed or
+            effective_is_prepaid or
+            (req.paidVia in ["UPI", "Credit Card", "Debit Card", "Net Banking"] and req.amountPaid and req.amountPaid > 0)
         )
 
-    doc_type = req.idCardType
-    if not doc_type and req.documents and len(req.documents) > 0:
-        doc_type = req.documents[0].get("type")
-    if not is_draft and (not doc_type or not str(doc_type).strip()):
-        raise HTTPException(status_code=400, detail="Identity Document Type is mandatory for stay registration.")
+        if (req.amountPaid is not None and req.amountPaid < 0) or (req.totalAmount is not None and req.totalAmount < 0):
+            raise HTTPException(status_code=400, detail="Booking monetary amounts cannot be negative.")
+        if (req.adults is not None and req.adults < 0) or (req.children is not None and req.children < 0) or (req.guestCount is not None and req.guestCount < 0):
+            raise HTTPException(status_code=400, detail="Guest counts cannot be negative.")
 
-    clean_paid_via = req.paidVia or "Cash"
-    if not is_draft and "upi" in clean_paid_via.lower() and not (req.txnId and req.txnId.strip()):
-        raise HTTPException(status_code=400, detail="Transaction ID / UTR is mandatory for UPI payments.")
+        adults_cnt = req.adults if (req.adults is not None and req.adults > 0) else 1
+        children_cnt = req.children if (req.children is not None and req.children >= 0) else 0
+        total_guest_cnt = req.guestCount if (req.guestCount is not None and req.guestCount > 0) else (adults_cnt + children_cnt)
 
-    docs_json = json.dumps(req.documents[:5]) if req.documents else "[]"
-    id_card_val = req.idCard
-    id_card_name_val = req.idCardName or "ID Document"
-    id_card_type_val = doc_type or "Aadhaar Card"
-    id_card_num_val = req.idCardNumber or ""
-    if req.documents and len(req.documents) > 0:
-        first_doc = req.documents[0]
-        if isinstance(first_doc, dict):
-            id_card_val = first_doc.get("dataUrl") or id_card_val
-            id_card_name_val = first_doc.get("name") or id_card_name_val
-            id_card_type_val = first_doc.get("type") or id_card_type_val
-            id_card_num_val = first_doc.get("number") or id_card_num_val
+        is_draft = (req.status == "Draft")
 
-    clean_guest_name = req.guestName.strip() if (req.guestName and req.guestName.strip()) else ("Draft Booking" if is_draft else "")
-    if not clean_guest_name:
-        raise HTTPException(status_code=400, detail="Guest name is required.")
+        clean_in = (req.checkIn or "").strip()
+        clean_out = (req.checkOut or "").strip()
+        if not clean_in or not clean_out:
+            raise HTTPException(status_code=400, detail="Check-in and check-out dates are mandatory.")
+        if clean_out <= clean_in:
+            raise HTTPException(status_code=400, detail="Check-out date must be strictly after check-in date.")
 
-    clean_total = float(req.totalAmount if (req.totalAmount is not None and req.totalAmount > 0) else (req.amountPaid or 0.0))
-    clean_paid = float(req.amountPaid or 0.0)
-    if clean_total > 0 and clean_paid > clean_total:
-        raise HTTPException(status_code=400, detail="Amount paid cannot exceed total booking amount.")
-    calculated_p_status = derive_payment_status(clean_total, clean_paid, clean_paid_via, effective_is_prepaid)
-    clean_p_status = req.paymentStatus or calculated_p_status
-    if clean_total > 0 and clean_paid < clean_total and clean_p_status == "Fully Paid":
-        clean_p_status = "Unpaid" if clean_paid <= 0 else "Partially Paid"
+        allocated_room = req.room.strip() if (req.room and req.room.strip()) else ""
+        if (req.status or "Upcoming") in ["In-House", "Checked-In"] and not allocated_room:
+            raise HTTPException(status_code=400, detail="Cannot create an In-House stay without an allotted room suite.")
+        room_rec = None
+        if allocated_room and not is_draft:
+            room_rec = db.query(RoomModel).filter(
+                RoomModel.firm_id == current_user.firm_id,
+                RoomModel.room_number == allocated_room
+            ).first()
+            if not room_rec:
+                raise HTTPException(status_code=400, detail=f"Room suite '{allocated_room}' does not exist in property inventory.")
+            if room_rec.is_staff_room:
+                raise HTTPException(status_code=400, detail=f"Room '{allocated_room}' is a designated staff room and cannot be assigned to guests.")
 
-    new_b = BookingModel(
-        id=booking_id,
-        manual_id=req.manualId.strip() if req.manualId else booking_id,
-        firm_id=current_user.firm_id,
-        guest_name=clean_guest_name,
-        phone=req.phone,
-        email=req.email,
-        room=allocated_room,
-        guest_count=total_guest_cnt,
-        adults=adults_cnt,
-        children=children_cnt,
-        check_in=clean_in,
-        check_out=clean_out,
-        amount_paid=clean_paid,
-        total_amount=clean_total,
-        payment_status=clean_p_status,
-        paid_via=clean_paid_via,
-        txn_id=req.txnId.strip() if req.txnId else None,
-        notes=req.notes,
-        id_card=id_card_val,
-        id_card_name=id_card_name_val,
-        id_card_type=id_card_type_val,
-        id_card_number=id_card_num_val,
-        documents=docs_json,
-        status=req.status or "Upcoming",
-        booking_type=effective_booking_type,
-        is_prepaid=effective_is_prepaid,
-        is_guaranteed=effective_is_guaranteed,
-        is_hidden=bool(req.isHidden),
-        is_confidential=bool(req.isConfidential),
-        created_at=now_iso,
-        confirmed_at=now_iso if (req.status or "Upcoming") == "Upcoming" else None,
-        payment_option=req.paymentOption
-    )
-    db.add(new_b)
-    if (new_b.status in ["In-House", "Checked-In"]) and allocated_room and not is_draft:
-        room_rec.cleanliness_status = "Occupied Dirty"
-    db.commit()
-    db.refresh(new_b)
+            BookingService.check_room_collision_with_lock(
+                db=db,
+                firm_id=current_user.firm_id,
+                room=allocated_room,
+                check_in=clean_in,
+                check_out=clean_out
+            )
+
+        doc_type = req.idCardType
+        if not doc_type and req.documents and len(req.documents) > 0:
+            doc_type = req.documents[0].get("type")
+        if not is_draft and (not doc_type or not str(doc_type).strip()):
+            raise HTTPException(status_code=400, detail="Identity Document Type is mandatory for stay registration.")
+
+        clean_paid_via = req.paidVia or "Cash"
+        if not is_draft and "upi" in clean_paid_via.lower() and not (req.txnId and req.txnId.strip()):
+            raise HTTPException(status_code=400, detail="Transaction ID / UTR is mandatory for UPI payments.")
+
+        docs_json = json.dumps(req.documents[:5]) if req.documents else "[]"
+        id_card_val = req.idCard
+        id_card_name_val = req.idCardName or "ID Document"
+        id_card_type_val = doc_type or "Aadhaar Card"
+        id_card_num_val = req.idCardNumber or ""
+        if req.documents and len(req.documents) > 0:
+            first_doc = req.documents[0]
+            if isinstance(first_doc, dict):
+                id_card_val = first_doc.get("dataUrl") or id_card_val
+                id_card_name_val = first_doc.get("name") or id_card_name_val
+                id_card_type_val = first_doc.get("type") or id_card_type_val
+                id_card_num_val = first_doc.get("number") or id_card_num_val
+
+        clean_guest_name = req.guestName.strip() if (req.guestName and req.guestName.strip()) else ("Draft Booking" if is_draft else "")
+        if not clean_guest_name:
+            raise HTTPException(status_code=400, detail="Guest name is required.")
+
+        clean_total = float(req.totalAmount if (req.totalAmount is not None and req.totalAmount > 0) else (req.amountPaid or 0.0))
+        clean_paid = float(req.amountPaid or 0.0)
+        if clean_total > 0 and clean_paid > clean_total:
+            raise HTTPException(status_code=400, detail="Amount paid cannot exceed total booking amount.")
+        calculated_p_status = derive_payment_status(clean_total, clean_paid, clean_paid_via, effective_is_prepaid)
+        clean_p_status = req.paymentStatus or calculated_p_status
+        if clean_total > 0 and clean_paid < clean_total and clean_p_status == "Fully Paid":
+            clean_p_status = "Unpaid" if clean_paid <= 0 else "Partially Paid"
+
+        new_b = BookingModel(
+            id=booking_id,
+            manual_id=req.manualId.strip() if req.manualId else booking_id,
+            firm_id=current_user.firm_id,
+            guest_name=clean_guest_name,
+            phone=req.phone,
+            email=req.email,
+            room=allocated_room,
+            guest_count=total_guest_cnt,
+            adults=adults_cnt,
+            children=children_cnt,
+            check_in=clean_in,
+            check_out=clean_out,
+            amount_paid=clean_paid,
+            total_amount=clean_total,
+            payment_status=clean_p_status,
+            paid_via=clean_paid_via,
+            txn_id=req.txnId.strip() if req.txnId else None,
+            notes=req.notes,
+            id_card=id_card_val,
+            id_card_name=id_card_name_val,
+            id_card_type=id_card_type_val,
+            id_card_number=id_card_num_val,
+            documents=docs_json,
+            status=req.status or "Upcoming",
+            booking_type=effective_booking_type,
+            is_prepaid=effective_is_prepaid,
+            is_guaranteed=effective_is_guaranteed,
+            is_hidden=bool(req.isHidden),
+            is_confidential=bool(req.isConfidential),
+            created_at=now_iso,
+            confirmed_at=now_iso if (req.status or "Upcoming") == "Upcoming" else None,
+            payment_option=req.paymentOption
+        )
+        db.add(new_b)
+        if (new_b.status in ["In-House", "Checked-In"]) and allocated_room and not is_draft and room_rec is not None:
+            room_rec.cleanliness_status = "Occupied Dirty"
+        db.commit()
+        db.refresh(new_b)
 
     log_audit_event(
         db=db,
@@ -351,10 +355,6 @@ def bulk_import_bookings(
                 stay_status = item.status.strip()[:64]
         else:
             if out_date < today_str:
-                stay_status = "Completed"
-            elif in_date <= today_str and (out_date > today_str or in_date == out_date):
-                stay_status = "In-House"
-            elif in_date <= today_str <= out_date:
                 stay_status = "Completed"
             else:
                 stay_status = "Upcoming"
@@ -674,6 +674,70 @@ def confirm_booking(
     broadcast_sync(current_user.firm_id, "ROOM_ALLOTTED", {"id": b.id, "room": b.room, "status": b.status})
     return format_booking_response(b)
 
+@router.post("/bookings/{booking_id}/no-show", response_model=BookingResponse)
+def mark_booking_no_show(
+    booking_id: str,
+    current_user: PropertyAccount = Depends(get_current_property),
+    db: Session = Depends(get_db)
+):
+    """
+    Mark an Arriving Today (or overdue Upcoming) booking as No-Show after the
+    2-hour check-in buffer expires, releasing its allotted room and moving it
+    to the No-Show / Archived registry.
+    """
+    b = db.query(BookingModel).filter(
+        BookingModel.id == booking_id,
+        BookingModel.firm_id == current_user.firm_id
+    ).first()
+    if not b:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+
+    if b.status in ["In-House", "Checked-In", "Completed", "Checked-Out", "Cancelled"]:
+        raise HTTPException(status_code=400, detail=f"Cannot mark a {b.status.lower()} booking as No-Show.")
+    if b.status == "Archived":
+        return format_booking_response(b)
+
+    hotel_tz = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(hotel_tz)
+    today_str = now.strftime("%Y-%m-%d")
+    check_in_day = (b.check_in or "")[:10]
+    buffer_mins = getattr(current_user, "checkin_buffer_minutes", 120) or 120
+
+    if check_in_day > today_str:
+        raise HTTPException(status_code=400, detail="No-Show can only be marked on or after the guest's arrival date.")
+
+    if check_in_day == today_str:
+        cutoff_mins = 12 * 60 + buffer_mins
+        now_mins = now.hour * 60 + now.minute
+        if now_mins < cutoff_mins:
+            rem = cutoff_mins - now_mins
+            hrs = rem // 60
+            mins = rem % 60
+            wait_label = f"{hrs}h {mins}m" if hrs > 0 else f"{mins}m"
+            raise HTTPException(
+                status_code=400,
+                detail=f"No-Show is enabled after the {buffer_mins // 60}-hour check-in buffer ({wait_label} remaining)."
+            )
+
+    b.status = "Archived"
+    b.room = ""
+    b.notes = ((b.notes or "") + f" [Marked No-Show at {now.strftime('%Y-%m-%d %H:%M')}]").strip()
+    db.commit()
+    db.refresh(b)
+
+    log_audit_event(
+        db=db,
+        property_id=current_user.firm_id,
+        user_id=current_user.firm_id,
+        user_name=current_user.name,
+        action="BOOKING_NO_SHOW",
+        entity_type="BOOKING",
+        entity_id=b.id,
+        after_state={"status": "Archived", "guest_name": b.guest_name}
+    )
+    broadcast_sync(current_user.firm_id, "BOOKING_UPDATED", {"id": b.id, "status": "Archived"})
+    return format_booking_response(b)
+
 @router.post("/bookings/{booking_id}/allot-room", response_model=BookingResponse)
 def allot_room(
     booking_id: str,
@@ -713,11 +777,21 @@ def allot_room(
         exclude_booking_id=booking_id
     )
 
+    old_room = (b.room or "").strip()
     b.room = target_room
     if req.status:
         b.status = req.status
-        if req.status in ["In-House", "Checked-In"]:
-            room_obj.cleanliness_status = "Occupied Dirty"
+    if b.status in ["In-House", "Checked-In"]:
+        room_obj.cleanliness_status = "Occupied Dirty"
+        if old_room and old_room != target_room:
+            old_room_obj = db.query(RoomModel).filter(
+                RoomModel.firm_id == current_user.firm_id,
+                RoomModel.room_number == old_room
+            ).first()
+            if old_room_obj:
+                old_room_obj.cleanliness_status = "Out of Order" if req.oldRoomIssue else "Cleaning in Progress"
+            reason_suffix = f" ({req.reason.strip()})" if req.reason and req.reason.strip() else ""
+            b.notes = ((b.notes or "") + f" [Room Changed: {old_room} -> {target_room}{reason_suffix}]").strip()
     if req.isGuaranteed is not None:
         b.is_guaranteed = req.isGuaranteed
     else:

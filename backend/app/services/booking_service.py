@@ -1,4 +1,5 @@
 import json
+import threading
 from datetime import datetime
 from typing import Optional, List
 from fastapi import HTTPException
@@ -11,6 +12,10 @@ from backend.schemas import (
 )
 from backend.app.core.formatters import derive_payment_status, format_booking_response
 from backend.app.services.audit_service import log_audit_event
+
+# Serializes booking ID allocation + room collision checks across concurrent worker threads
+BOOKING_WRITE_LOCK = threading.Lock()
+
 
 def generate_next_booking_id(db: Session) -> str:
     all_booking_ids = [b[0] for b in db.query(BookingModel.id).all() if b[0]]

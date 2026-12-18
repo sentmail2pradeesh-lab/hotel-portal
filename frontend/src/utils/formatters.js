@@ -122,14 +122,8 @@ export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, buffer
     return 'Archived';
   }
 
-  // Check-in buffer check for today: 12:00 PM standard check-in + bufferMinutes
+  // Today's arrivals remain Upcoming (Arriving Today tab) until checked in or manually marked No-Show
   if (inDate && inDate === todayStr && currentStatus !== 'In-House') {
-    const checkinDeadline = new Date(today);
-    checkinDeadline.setHours(12, 0, 0, 0); // 12:00 PM standard check-in time
-    checkinDeadline.setMinutes(checkinDeadline.getMinutes() + (parseInt(bufferMinutes, 10) || 120));
-    if (now > checkinDeadline && currentStatus === 'Upcoming' && confirmedBeforeToday) {
-      return 'Archived';
-    }
     return 'Upcoming';
   }
 
@@ -137,6 +131,19 @@ export const getAutoStayStatus = (checkInStr, checkOutStr, currentStatus, buffer
     return 'Upcoming';
   }
   return currentStatus || 'Upcoming';
+};
+
+export const isPastNoShowBuffer = (checkInStr, bufferMinutes = 120) => {
+  if (!checkInStr) return false;
+  const inDate = String(checkInStr).split('T')[0];
+  const now = new Date();
+  const todayStr = localDateStr(now);
+  if (inDate < todayStr) return true;
+  if (inDate > todayStr) return false;
+  const deadline = new Date(now);
+  deadline.setHours(12, 0, 0, 0);
+  deadline.setMinutes(deadline.getMinutes() + (parseInt(bufferMinutes, 10) || 120));
+  return now >= deadline;
 };
 
 export const getWhatsAppUrl = (phone) => {
