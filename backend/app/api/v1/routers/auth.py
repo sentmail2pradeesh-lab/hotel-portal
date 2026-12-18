@@ -18,7 +18,40 @@ from backend.app.core.security import (
     get_current_property, get_manager_me, resolve_caller_role
 )
 from backend.app.core.formatters import format_property_response
+from backend.app.core.commission import get_staff_salaries, save_staff_salaries
 from backend.app.core.rate_limit import auth_rate_limiter
+
+
+def _save_manager_salary(db: Session, mgr_user: ManagerAccount, role_label: str, prop: Optional[PropertyAccount], monthly_salary: float):
+    if role_label == "Admin":
+        target_firms = [p.firm_id for p in db.query(PropertyAccount).all() if p.firm_id]
+    elif prop and prop.firm_id:
+        target_firms = [prop.firm_id]
+    else:
+        target_firms = []
+    for fid in target_firms:
+        smap = get_staff_salaries(db, fid)
+        smap[mgr_user.id] = {
+            "staffId": mgr_user.id,
+            "name": mgr_user.name,
+            "role": role_label,
+            "monthlySalary": float(monthly_salary),
+        }
+        save_staff_salaries(db, fid, smap)
+
+
+def _read_manager_salary(db: Session, mgr_id: str, role_label: str, prop: Optional[PropertyAccount], all_props: Optional[list] = None) -> float:
+    if prop and prop.firm_id:
+        entry = get_staff_salaries(db, prop.firm_id).get(mgr_id)
+        if isinstance(entry, dict):
+            return float(entry.get("monthlySalary") or 0.0)
+    if role_label == "Admin":
+        props_to_scan = all_props if all_props is not None else db.query(PropertyAccount).all()
+        for p in props_to_scan:
+            entry = get_staff_salaries(db, p.firm_id).get(mgr_id)
+            if isinstance(entry, dict) and entry.get("monthlySalary"):
+                return float(entry.get("monthlySalary") or 0.0)
+    return 0.0
 
 router = APIRouter(tags=["Authentication & Users"])
 
@@ -586,6 +619,14 @@ def create_manager_account(
     db.refresh(mgr_user)
     if prop:
         db.refresh(prop)
+
+    saved_salary = 0.0
+    if req.monthlySalary is not None and req.monthlySalary >= 0:
+        saved_salary = float(req.monthlySalary)
+        _save_manager_salary(db, mgr_user, target_role, prop, saved_salary)
+    else:
+        saved_salary = _read_manager_salary(db, mgr_user.id, target_role, prop)
+
     broadcast_sync(None, "STAFF_UPDATED", {"id": mgr_user.id})
 
     return {
@@ -599,6 +640,7 @@ def create_manager_account(
             "propertyId": prop.firm_id if prop else "All",
             "propertyCode": prop.property_code if prop else ("ALL" if target_role == "Admin" else ""),
             "propertyName": prop.firm_name if prop else "All Super Admin Properties",
+            "monthlySalary": saved_salary,
             "tempPassword": clean_pass
         }
     }
@@ -633,6 +675,7 @@ def list_managers(
             "propertyId": assigned_prop.firm_id if assigned_prop else None,
             "propertyCode": assigned_prop.property_code if assigned_prop else ("ALL" if role_label == "Admin" else None),
             "propertyName": assigned_prop.firm_name if assigned_prop else ("All Properties" if role_label == "Admin" else "Unassigned"),
+            "monthlySalary": _read_manager_salary(db, m.id, role_label, assigned_prop, props),
             "canViewConfidential": bool(m.can_view_confidential),
             "tempPassword": m.temp_password_plain if caller_role in ["Overall Admin", "Super Admin"] else None
         })
@@ -728,6 +771,11 @@ def update_manager_account(
     db.refresh(mgr_user)
     if assigned_prop:
         db.refresh(assigned_prop)
+
+    if req.monthlySalary is not None and req.monthlySalary >= 0:
+        _save_manager_salary(db, mgr_user, final_role, assigned_prop, float(req.monthlySalary))
+    current_sal = _read_manager_salary(db, mgr_user.id, final_role, assigned_prop)
+
     broadcast_sync(None, "STAFF_UPDATED", {"id": mgr_user.id})
 
     return {
@@ -741,6 +789,7 @@ def update_manager_account(
             "propertyId": assigned_prop.firm_id if assigned_prop else None,
             "propertyCode": assigned_prop.property_code if assigned_prop else ("ALL" if final_role == "Admin" else None),
             "propertyName": assigned_prop.firm_name if assigned_prop else ("All Properties" if final_role == "Admin" else "Unassigned"),
+            "monthlySalary": current_sal,
             "tempPassword": mgr_user.temp_password_plain if caller_role in ["Overall Admin", "Super Admin"] else None
         }
     }

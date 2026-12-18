@@ -1311,16 +1311,36 @@ def test_commissions_noshow_room_swap_and_salary_advances(client):
     assert com_prop["todayCommission"] == 624.0
     assert com_prop["todayNetAfterCommission"] == 2876.0
 
-    # Salary Advance for Front Desk Rahul: Total Salary 1000, Advance 500 -> Remaining 500 & logged in Expenses
-    emp_res = client.post(f"/api/properties/{firm_id}/employees", json={"name": "Rahul", "role": "Front Desk"}, headers=headers)
+    # Salary Advance for Front Desk Rahul created WITH monthlySalary in Add Employees: 1000 -> Advance 500 -> Remaining 500
+    emp_res = client.post(f"/api/properties/{firm_id}/employees", json={
+        "name": "Rahul",
+        "role": "Front Desk",
+        "monthlySalary": 1000.0
+    }, headers=headers)
     assert emp_res.status_code == 200
+    assert emp_res.json()["monthlySalary"] == 1000.0
     rahul_id = emp_res.json()["id"]
+
+    # Manager created with level-based monthlySalary exposes allotted salary immediately
+    mgr_sal_res = client.post("/api/managers/create", json={
+        "name": "Kiran Manager",
+        "email": "kiran_sal_mgr@hotel.com",
+        "propertyId": firm_id,
+        "tempPassword": "MgrPassword123",
+        "role": "Manager",
+        "monthlySalary": 20000.0
+    }, headers={"Authorization": f"Bearer {token}"})
+    assert mgr_sal_res.status_code == 200, mgr_sal_res.text
+    assert mgr_sal_res.json()["manager"]["monthlySalary"] == 20000.0
+
+    sal_before = client.get("/api/staff/salary-advances", headers=headers).json()
+    kiran_row = next(s for s in sal_before["staff"] if s["staffId"] == mgr_sal_res.json()["manager"]["id"])
+    assert kiran_row["monthlySalary"] == 20000.0
 
     adv_res = client.post("/api/staff/salary-advances", json={
         "staffId": rahul_id,
         "staffName": "Rahul",
         "staffRole": "Front Desk",
-        "monthlySalary": 1000.0,
         "amount": 500.0,
         "date": today_str,
         "notes": "Advance before salary date"

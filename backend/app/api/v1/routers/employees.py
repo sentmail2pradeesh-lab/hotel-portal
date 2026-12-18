@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.models import EmployeeModel, PropertyAccount
 from backend.schemas import EmployeeCreate, EmployeeUpdate, EmployeeResponse
 from backend.app.core.security import require_property_staff_access
+from backend.app.core.commission import get_staff_salaries, save_staff_salaries
 from backend.app.services.event_bus import broadcast_sync
 
 router = APIRouter(tags=["Employees"])
@@ -20,6 +21,7 @@ def get_property_employees(
 ):
     require_property_staff_access(authorization, db, firm_id)
     employees = db.query(EmployeeModel).filter(EmployeeModel.firm_id == firm_id).order_by(EmployeeModel.created_at.desc()).all()
+    salaries_map = get_staff_salaries(db, firm_id)
     return [
         EmployeeResponse(
             id=e.id,
@@ -28,6 +30,7 @@ def get_property_employees(
             role=e.role,
             phone=e.phone,
             email=e.email,
+            monthlySalary=float((salaries_map.get(e.id) or {}).get("monthlySalary") or 0.0),
             createdAt=e.created_at.isoformat() if e.created_at else None
         )
         for e in employees
@@ -58,6 +61,19 @@ def create_property_employee(
     db.add(new_emp)
     db.commit()
     db.refresh(new_emp)
+
+    saved_salary = 0.0
+    if req.monthlySalary is not None and req.monthlySalary >= 0:
+        saved_salary = float(req.monthlySalary)
+        salaries_map = get_staff_salaries(db, firm_id)
+        salaries_map[new_emp.id] = {
+            "staffId": new_emp.id,
+            "name": new_emp.name,
+            "role": new_emp.role,
+            "monthlySalary": saved_salary,
+        }
+        save_staff_salaries(db, firm_id, salaries_map)
+
     broadcast_sync(firm_id, "EMPLOYEE_UPDATED", {"id": new_emp.id})
 
     return EmployeeResponse(
@@ -67,6 +83,7 @@ def create_property_employee(
         role=new_emp.role,
         phone=new_emp.phone,
         email=new_emp.email,
+        monthlySalary=saved_salary,
         createdAt=new_emp.created_at.isoformat() if new_emp.created_at else None
     )
 
@@ -101,6 +118,22 @@ def update_property_employee(
 
     db.commit()
     db.refresh(emp)
+
+    salaries_map = get_staff_salaries(db, emp.firm_id)
+    if req.monthlySalary is not None and req.monthlySalary >= 0:
+        salaries_map[emp.id] = {
+            "staffId": emp.id,
+            "name": emp.name,
+            "role": emp.role,
+            "monthlySalary": float(req.monthlySalary),
+        }
+        save_staff_salaries(db, emp.firm_id, salaries_map)
+    elif emp.id in salaries_map and isinstance(salaries_map[emp.id], dict):
+        salaries_map[emp.id]["name"] = emp.name
+        salaries_map[emp.id]["role"] = emp.role
+        save_staff_salaries(db, emp.firm_id, salaries_map)
+
+    current_salary = float((salaries_map.get(emp.id) or {}).get("monthlySalary") or 0.0)
     broadcast_sync(old_firm_id, "EMPLOYEE_UPDATED", {"id": emp.id})
     if emp.firm_id != old_firm_id:
         broadcast_sync(emp.firm_id, "EMPLOYEE_UPDATED", {"id": emp.id})
@@ -112,6 +145,7 @@ def update_property_employee(
         role=emp.role,
         phone=emp.phone,
         email=emp.email,
+        monthlySalary=current_salary,
         createdAt=emp.created_at.isoformat() if emp.created_at else None
     )
 

@@ -601,9 +601,9 @@ export const HotelProvider = ({ children }) => {
   };
 
   // Direct User Creation / Editing / Deletion by Super Admin or Admin
-  const createManager = async (name, email, propertyId, tempPassword, role = "Manager") => {
+  const createManager = async (name, email, propertyId, tempPassword, role = "Manager", monthlySalary = null) => {
     try {
-      const res = await api.createManager(name, email, propertyId, tempPassword, role);
+      const res = await api.createManager(name, email, propertyId, tempPassword, role, monthlySalary);
       const mgrMe = await api.getManagerMe();
       if (mgrMe?.properties) {
         setPropertiesList(mgrMe.properties);

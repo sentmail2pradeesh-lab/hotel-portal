@@ -386,6 +386,7 @@ class ManagerCreateRequest(BaseModel):
     propertyId: str
     tempPassword: str
     role: Optional[str] = "Manager"  # "Admin" or "Manager"
+    monthlySalary: Optional[float] = None
 
 class ManagerUpdateRequest(BaseModel):
     name: Optional[str] = None
@@ -393,6 +394,7 @@ class ManagerUpdateRequest(BaseModel):
     role: Optional[str] = None  # "Admin" or "Manager"
     propertyId: Optional[str] = None  # "all", "", "unassigned", or firm_id
     tempPassword: Optional[str] = None
+    monthlySalary: Optional[float] = None
 
 class FeatureToggleRequest(BaseModel):
     role: str
@@ -425,6 +427,7 @@ class EmployeeCreate(BaseModel):
     role: str
     phone: Optional[str] = None
     email: Optional[str] = None
+    monthlySalary: Optional[float] = None
 
 class EmployeeUpdate(BaseModel):
     name: Optional[str] = None
@@ -432,6 +435,7 @@ class EmployeeUpdate(BaseModel):
     firmId: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
+    monthlySalary: Optional[float] = None
 
 class EmployeeResponse(BaseModel):
     id: str
@@ -440,6 +444,7 @@ class EmployeeResponse(BaseModel):
     role: str
     phone: Optional[str] = None
     email: Optional[str] = None
+    monthlySalary: Optional[float] = 0.0
     createdAt: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 

@@ -33,6 +33,7 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('Manager'); // one of ROLE_OPTIONS
+  const [monthlySalary, setMonthlySalary] = useState('');
   const [staffSaved, setStaffSaved] = useState('');
   const [autoCloseSeconds, setAutoCloseSeconds] = useState(null);
   const isLoginRole = ROLE_OPTIONS.find(r => r.value === role)?.account ?? true;
@@ -77,6 +78,7 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
       setSuccessData(null);
       setName('');
       setEmail('');
+      setMonthlySalary('');
       fetchManagers();
     } else {
       setStaffSaved('');
@@ -131,14 +133,23 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
       return;
     }
 
+    const parsedSalary = monthlySalary !== '' && !Number.isNaN(parseFloat(monthlySalary)) && parseFloat(monthlySalary) >= 0
+      ? parseFloat(monthlySalary)
+      : undefined;
+
     // Front Desk / House Keeping are property staff records without a login
     if (!isLoginRole) {
       setLoading(true);
       try {
-        const res = await addEmployee(effectivePropertyId, { name: name.trim(), role });
+        const res = await addEmployee(effectivePropertyId, {
+          name: name.trim(),
+          role,
+          ...(parsedSalary !== undefined ? { monthlySalary: parsedSalary } : {})
+        });
         if (res.success) {
           setStaffSaved(`${role} "${name.trim()}" added to the property.`);
           setName('');
+          setMonthlySalary('');
         } else {
           setError(res.message || 'Failed to add staff member.');
         }
@@ -161,7 +172,14 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
     try {
       const effectiveRole = isSuperAdmin ? role : 'Manager';
       const targetPropertyId = effectiveRole === 'Admin' ? 'all' : effectivePropertyId;
-      const res = await createManager(name.trim(), email.trim(), targetPropertyId, tempPassword.trim(), effectiveRole);
+      const res = await createManager(
+        name.trim(),
+        email.trim(),
+        targetPropertyId,
+        tempPassword.trim(),
+        effectiveRole,
+        parsedSalary ?? null
+      );
       if (res.success) {
         setSuccessData({
           ...res.manager,
@@ -169,6 +187,7 @@ export const CreateManagerModal = ({ isOpen, onClose }) => {
         });
         setName('');
         setEmail('');
+        setMonthlySalary('');
         generateRandomPassword();
         fetchManagers();
       } else {
@@ -501,6 +520,30 @@ Login Portal: ${loginUrl}
                       required
                     />
                   </div>
+                </div>
+
+                {/* Allotted Monthly Salary based on Employee Level */}
+                <div className="form-group">
+                  <label className="form-label">
+                    Allotted Monthly Salary (₹) <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 500 }}>Optional &bull; Used for Salary Advance deductions</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="form-input mono"
+                    placeholder={
+                      role === 'Admin'
+                        ? 'e.g. 30000'
+                        : role === 'Manager'
+                          ? 'e.g. 20000'
+                          : role === 'Front Desk'
+                            ? 'e.g. 12000'
+                            : 'e.g. 10000'
+                    }
+                    value={monthlySalary}
+                    onChange={(e) => setMonthlySalary(e.target.value)}
+                  />
                 </div>
 
                 {isLoginRole && (<>

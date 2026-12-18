@@ -47,7 +47,8 @@ export const StaffAccountsSection = ({
     email: '',
     role: 'Manager',
     propertyId: '',
-    tempPassword: ''
+    tempPassword: '',
+    monthlySalary: ''
   });
   const [savingMgr, setSavingMgr] = useState(false);
   const [confirmDeleteMgrId, setConfirmDeleteMgrId] = useState(null);
@@ -58,7 +59,7 @@ export const StaffAccountsSection = ({
   const [propertyStaff, setPropertyStaff] = useState([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [editingEmpId, setEditingEmpId] = useState(null);
-  const [empEditForm, setEmpEditForm] = useState({ name: '', role: 'Front Desk', firmId: '' });
+  const [empEditForm, setEmpEditForm] = useState({ name: '', role: 'Front Desk', firmId: '', monthlySalary: '' });
   const [savingEmp, setSavingEmp] = useState(false);
   const [confirmDeleteEmpId, setConfirmDeleteEmpId] = useState(null);
   const [deletingEmpId, setDeletingEmpId] = useState(null);
@@ -132,7 +133,8 @@ Login Portal: ${loginUrl}
       email: m.email || '',
       role: m.role === 'Admin' ? 'Admin' : 'Manager',
       propertyId: m.propertyId || '',
-      tempPassword: ''
+      tempPassword: '',
+      monthlySalary: m.monthlySalary > 0 ? String(m.monthlySalary) : ''
     });
   };
 
@@ -161,6 +163,9 @@ Login Portal: ${loginUrl}
       };
       if (mgrEditForm.tempPassword.trim()) {
         payload.tempPassword = mgrEditForm.tempPassword.trim();
+      }
+      if (mgrEditForm.monthlySalary !== '' && !Number.isNaN(parseFloat(mgrEditForm.monthlySalary))) {
+        payload.monthlySalary = parseFloat(mgrEditForm.monthlySalary);
       }
       const res = await updateManager(mgrId, payload);
       if (res.success) {
@@ -197,7 +202,8 @@ Login Portal: ${loginUrl}
     setEmpEditForm({
       name: emp.name || '',
       role: emp.role || 'Front Desk',
-      firmId: emp.firmId || effectiveStaffPropId
+      firmId: emp.firmId || effectiveStaffPropId,
+      monthlySalary: emp.monthlySalary > 0 ? String(emp.monthlySalary) : ''
     });
   };
 
@@ -209,11 +215,15 @@ Login Portal: ${loginUrl}
     }
     setSavingEmp(true);
     try {
-      const res = await editEmployee(empId, {
+      const empPayload = {
         name: empEditForm.name.trim(),
         role: empEditForm.role,
         firmId: empEditForm.firmId
-      });
+      };
+      if (empEditForm.monthlySalary !== '' && !Number.isNaN(parseFloat(empEditForm.monthlySalary))) {
+        empPayload.monthlySalary = parseFloat(empEditForm.monthlySalary);
+      }
+      const res = await editEmployee(empId, empPayload);
       if (res.success) {
         showSuccess('Staff Updated', `${empEditForm.name.trim()} (${empEditForm.role}) updated.`);
         setEditingEmpId(null);
@@ -373,6 +383,11 @@ Login Portal: ${loginUrl}
                             </span>
                           )}
                           <strong style={{ color: 'var(--text-main)' }}>{m.propertyName || 'All Properties'}</strong>
+                          {m.monthlySalary > 0 && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', padding: '1px 6px', borderRadius: '4px', marginLeft: '4px' }}>
+                              Salary: ₹{Number(m.monthlySalary).toLocaleString('en-IN')}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -548,6 +563,20 @@ Login Portal: ${loginUrl}
                         />
                       </div>
 
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Monthly Salary (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          className="form-input mono"
+                          placeholder="e.g. 20000"
+                          value={mgrEditForm.monthlySalary}
+                          onChange={(e) => setMgrEditForm((prev) => ({ ...prev, monthlySalary: e.target.value }))}
+                          style={{ padding: '6px 10px', fontSize: '12px' }}
+                        />
+                      </div>
+
                       <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
                         <button
                           type="button"
@@ -678,8 +707,13 @@ Login Portal: ${loginUrl}
                             {(emp.role || 'STAFF').toUpperCase()}
                           </span>
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          Property: <strong>{empProp?.propertyCode ? `[${empProp.propertyCode}] ` : ''}{empProp?.firmName || emp.firmId}</strong>
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span>Property: <strong>{empProp?.propertyCode ? `[${empProp.propertyCode}] ` : ''}{empProp?.firmName || emp.firmId}</strong></span>
+                          {emp.monthlySalary > 0 && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', padding: '1px 6px', borderRadius: '4px' }}>
+                              Salary: ₹{Number(emp.monthlySalary).toLocaleString('en-IN')}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -780,6 +814,19 @@ Login Portal: ${loginUrl}
                             </option>
                           ))}
                         </select>
+                      </div>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Monthly Salary (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          className="form-input mono"
+                          placeholder="e.g. 12000"
+                          value={empEditForm.monthlySalary}
+                          onChange={(e) => setEmpEditForm((prev) => ({ ...prev, monthlySalary: e.target.value }))}
+                          style={{ padding: '6px 10px', fontSize: '12px' }}
+                        />
                       </div>
                       <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                         <button

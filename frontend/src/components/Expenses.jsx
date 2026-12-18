@@ -387,7 +387,7 @@ export const Expenses = () => {
               <button type="button" className="btn-sub" onClick={() => setAdvanceTarget(null)} style={{ padding: '7px 12px', fontSize: '12px' }}>
                 Cancel
               </button>
-              <button type="submit" className="btn-main" disabled={savingAdvance} style={{ padding: '7px 14px', fontSize: '12px', background: '#4f46e5', borderColor: '#4f46e5' }}>
+              <button type="submit" className="btn-main" disabled={savingAdvance} style={{ padding: '7px 14px', fontSize: '12px', background: '#4338ca', borderColor: '#4338ca', color: '#ffffff', fontWeight: 700 }}>
                 {savingAdvance ? 'Saving...' : 'Record Advance'}
               </button>
             </div>
@@ -432,7 +432,15 @@ export const Expenses = () => {
                       className="btn-main"
                       disabled={!isRegisterOpen}
                       onClick={() => openAdvanceForStaff(member)}
-                      style={{ padding: '5px 10px', fontSize: '11px', background: '#4f46e5', borderColor: '#4f46e5' }}
+                      style={{
+                        padding: '6px 12px',
+                        fontSize: '11.5px',
+                        background: '#4338ca',
+                        borderColor: '#4338ca',
+                        color: '#ffffff',
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap'
+                      }}
                     >
                       + Give Advance
                     </button>

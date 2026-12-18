@@ -579,10 +579,14 @@ export const api = {
     return await apiFetch('/invitations', {}, 2, 'Failed to fetch invitations list.');
   },
 
-  async createManager(name, email, propertyId, tempPassword, role = "Manager") {
+  async createManager(name, email, propertyId, tempPassword, role = "Manager", monthlySalary = null) {
+    const payload = { name, email, propertyId, tempPassword, role };
+    if (monthlySalary !== null && monthlySalary !== undefined && monthlySalary !== '') {
+      payload.monthlySalary = parseFloat(monthlySalary);
+    }
     return await apiFetch('/managers/create', {
       method: 'POST',
-      body: JSON.stringify({ name, email, propertyId, tempPassword, role })
+      body: JSON.stringify(payload)
     }, 2, 'Failed to create user account.');
   },
 
