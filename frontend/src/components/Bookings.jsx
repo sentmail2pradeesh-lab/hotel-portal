@@ -14,9 +14,9 @@ import { AllotRoomModal } from './AllotRoomModal';
 import { ImportBookingsModal } from './ImportBookingsModal';
 import { backdropCloseProps } from '../utils/modalBackdrop';
 import {
-  Plus, Search, Trash2, Edit2, CheckCircle2, BedDouble, PhoneCall,
+  Plus, Search, Trash2, CheckCircle2, BedDouble, PhoneCall,
   Clock, LogIn, LogOut, FileText, UserCheck, Mail, EyeOff, Calendar, Filter,
-  Users, ShieldCheck, AlertCircle, UploadCloud, X, MessageCircle, ArrowLeftRight, UserX
+  Users, AlertCircle, UploadCloud, X, MessageCircle, ArrowLeftRight, UserX
 } from 'lucide-react';
 import { PageHeaderActions } from './PageHeaderActions';
 import { PropertyTabs } from './PropertyTabs';
@@ -181,13 +181,14 @@ export const Bookings = () => {
     if (booking.checkOut && String(booking.checkOut).slice(0, 10) > today) {
       setEarlyCheckoutBooking(booking);
     } else {
+      const roomLabel = booking.room ? `Room ${booking.room}` : 'unallotted stay';
       if (confirmDouble(
-        `Check out guest "${booking.guestName}" from Room ${booking.room}?`,
-        `CONFIRM CHECK-OUT: Are you sure you want to complete check-out for Room ${booking.room}?`
+        `Check out guest "${booking.guestName}" from ${roomLabel}?`,
+        `CONFIRM CHECK-OUT: Are you sure you want to complete check-out for ${roomLabel}?`
       )) {
         const res = await checkOutBooking(booking.id);
         if (res?.success) {
-          showSuccess('Checked Out', `${booking.guestName} checked out from Room ${booking.room}.`);
+          showSuccess('Checked Out', `${booking.guestName} checked out from ${roomLabel}.`);
         }
       }
     }
@@ -306,7 +307,9 @@ export const Bookings = () => {
             const isCompleted = b.computedStatus === 'Completed';
             // No-Show stays can still be checked in until their checkout date passes
             const canCheckIn = isUpcoming || (b.computedStatus === 'Archived' && (b.checkOut || '') >= todayStr);
-            const canClickCardToEdit = (isInHouse || isArrivingToday) && !viewAll && isRegisterOpen;
+            const canClickCardToEdit = !isCompleted && !viewAll && isRegisterOpen && (
+              isInHouse || isArrivingToday || b.computedStatus === 'Draft' || isSuperAdmin || isAdmin
+            );
             const noShowUnlocked = isPastNoShowBuffer(b.checkIn, checkInBufferMinutes);
             const nights = calculateNights(b.checkIn, b.checkOut);
 
@@ -340,15 +343,11 @@ export const Bookings = () => {
                     <span className="badge-guest-count">
                       <Users size={11} /> {b.guestCount || (b.adults || 1) + (b.children || 0)} Guests
                     </span>
-                    {b.isGuaranteed || b.isPrepaid || b.bookingType === 'Online Pre-paid' ? (
-                      <span className="badge-guaranteed-shield" title="100% Guaranteed Pre-paid reservation. Room is protected from walk-ins.">
-                        <ShieldCheck size={11} /> GUARANTEED
-                      </span>
-                    ) : (!b.room ? (
+                    {isUpcoming && !b.room && !(b.isGuaranteed || b.isPrepaid || b.bookingType === 'Online Pre-paid') && (
                       <span className="badge-tentative-clock" title="Tentative unconfirmed inquiry. Room to be allotted on arrival.">
                         <Clock size={11} /> TENTATIVE
                       </span>
-                    ) : null)}
+                    )}
                     {b.isHidden && (
                       <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
                         HIDDEN BOOKING
@@ -376,21 +375,24 @@ export const Bookings = () => {
 
                   {/* Contact Details */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                    {b.phone && (() => {
-                      const waUrl = getWhatsAppUrl(b.phone);
+                    {(() => {
+                      const rawPhone = b.phone ? String(b.phone).trim() : '';
+                      const cleanPhone = rawPhone && !/^0+(\.0+)?$/i.test(rawPhone) && !/^(na|n\/a|-|—|none|null)$/i.test(rawPhone) ? rawPhone : '';
+                      if (!cleanPhone) return null;
+                      const waUrl = getWhatsAppUrl(cleanPhone);
                       return waUrl ? (
                         <a
                           href={waUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#16a34a', textDecoration: 'none', fontWeight: 600 }}
-                          title={`Open WhatsApp chat with ${b.guestName || b.phone}`}
+                          title={`Open WhatsApp chat with ${b.guestName || cleanPhone}`}
                         >
-                          <MessageCircle size={12} /> {b.phone}
+                          <MessageCircle size={12} /> {cleanPhone}
                         </a>
                       ) : (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                          <PhoneCall size={12} /> {b.phone}
+                          <PhoneCall size={12} /> {cleanPhone}
                         </span>
                       );
                     })()}
@@ -484,8 +486,8 @@ export const Bookings = () => {
                     (paidAmt === 0 && !b.isPrepaid && b.bookingType !== 'Online Pre-paid')
                   );
                   return (
-                <div style={{ minWidth: '135px', whiteSpace: 'nowrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ minWidth: '145px', maxWidth: '200px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', whiteSpace: 'nowrap' }}>
                     <span style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a' }} className="mono">
                       {formatCurrency(b.amountPaid)}
                     </span>
@@ -510,29 +512,26 @@ export const Bookings = () => {
                   );
                 })()}
 
-                {/* Status Badge */}
-                <div style={{ minWidth: '95px', whiteSpace: 'nowrap' }}>
-                  {isUpcoming && (
-                    <span className="status-pill upcoming">
-                      <Clock size={11} /> UPCOMING
-                    </span>
-                  )}
-                  {isInHouse && (
-                    <span className="status-pill in-house">
-                      <LogIn size={11} /> IN-HOUSE
-                    </span>
-                  )}
-                  {isCompleted && (
-                    <span className="status-pill completed">
-                      <LogOut size={11} /> COMPLETED
-                    </span>
-                  )}
-                  {b.computedStatus === 'Cancelled' && (
-                    <span className="status-pill" style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}>
-                      <X size={11} /> CANCELLED
-                    </span>
-                  )}
-                </div>
+                {/* Status Badge (hidden for In-House stays since card is already in Active In-House Stays) */}
+                {!isInHouse && (isUpcoming || isCompleted || b.computedStatus === 'Cancelled') && (
+                  <div style={{ minWidth: '90px', whiteSpace: 'nowrap' }}>
+                    {isUpcoming && (
+                      <span className="status-pill upcoming">
+                        <Clock size={11} /> UPCOMING
+                      </span>
+                    )}
+                    {isCompleted && (
+                      <span className="status-pill completed">
+                        <LogOut size={11} /> COMPLETED
+                      </span>
+                    )}
+                    {b.computedStatus === 'Cancelled' && (
+                      <span className="status-pill" style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                        <X size={11} /> CANCELLED
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* ID Document & Actions */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
@@ -631,19 +630,32 @@ export const Bookings = () => {
                     )
                   )}
 
-                  {/* Change Room + Check-Out Buttons for In-House guests */}
+                  {/* Allot / Change Room + Check-Out Buttons for In-House guests */}
                   {isInHouse && !b.isHidden && !viewAll && (
                     <>
-                      <button
-                        type="button"
-                        className="btn-sub"
-                        disabled={!isRegisterOpen}
-                        onClick={() => setAllottingBooking(b)}
-                        style={{ padding: '6px 10px', fontSize: '11px', color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff', whiteSpace: 'nowrap' }}
-                        title="Switch guest to a different room (if current room has an issue)"
-                      >
-                        <ArrowLeftRight size={13} /> Change Room
-                      </button>
+                      {(!b.room || (roomsList && !roomsList.includes(b.room))) ? (
+                        <button
+                          type="button"
+                          className="btn-action-allot"
+                          disabled={!isRegisterOpen}
+                          onClick={() => setAllottingBooking(b)}
+                          style={{ padding: '6px 10px', fontSize: '11px', whiteSpace: 'nowrap' }}
+                          title="Assign a physical room suite to this In-House guest"
+                        >
+                          <BedDouble size={13} /> Allot Room
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-sub"
+                          disabled={!isRegisterOpen}
+                          onClick={() => setAllottingBooking(b)}
+                          style={{ padding: '6px 10px', fontSize: '11px', color: '#0369a1', borderColor: '#bae6fd', background: '#f0f9ff', whiteSpace: 'nowrap' }}
+                          title="Switch guest to a different room (if current room has an issue)"
+                        >
+                          <ArrowLeftRight size={13} /> Change Room
+                        </button>
+                      )}
                       <button
                         className="btn-action-checkout" style={{ whiteSpace: 'nowrap' }}
                         disabled={!isRegisterOpen}
@@ -667,32 +679,17 @@ export const Bookings = () => {
                     </button>
                   )}
 
-                  {/* Edit & Delete Action Buttons */}
-                  {!isCompleted && !viewAll && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      {(isInHouse || isArrivingToday || isSuperAdmin || isAdmin) && (
-                        <button
-                          className="icon-btn"
-                          disabled={!isRegisterOpen}
-                          onClick={() => handleEdit(b)}
-                          title="Edit Stay Details"
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                      )}
-
-                      {!isInHouse && (isSuperAdmin || isAdmin) && (
-                        <button
-                          className="icon-btn"
-                          style={{ color: '#e11d48' }}
-                          disabled={!isRegisterOpen}
-                          onClick={() => handleDelete(b.id, b.guestName)}
-                          title="Delete Stay Record"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
+                  {/* Delete Action Button (Card itself is clickable to edit) */}
+                  {!isCompleted && !viewAll && !isInHouse && (isSuperAdmin || isAdmin) && (
+                    <button
+                      className="icon-btn"
+                      style={{ color: '#e11d48' }}
+                      disabled={!isRegisterOpen}
+                      onClick={() => handleDelete(b.id, b.guestName)}
+                      title="Delete Stay Record"
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   )}
                 </div>
               </div>

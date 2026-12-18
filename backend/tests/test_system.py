@@ -1351,6 +1351,46 @@ def test_commissions_noshow_room_swap_and_salary_advances(client):
     assert upd_comm.json()["guestCommission"] == 400.0
     assert upd_comm.json()["pgCommission"] == 200.0
 
+    # Imported unallotted In-House stay can still be edited (phone/notes) and later allotted a room
+    imp_unallotted = client.post("/api/bookings/bulk-import", json={
+        "bookings": [{
+            "manualId": "OYO-UNALLOT-1",
+            "guestName": "Unallotted InHouse",
+            "phone": "",
+            "room": "",
+            "checkIn": today_str,
+            "checkOut": today_str,
+            "totalAmount": 1045.0,
+            "amountPaid": 1045.0,
+            "paidVia": "Online Pre-paid",
+            "status": "Checked In",
+            "bookingType": "OYO"
+        }]
+    }, headers=headers)
+    assert imp_unallotted.status_code == 200
+    unallotted_id = imp_unallotted.json()["importedBookings"][0]["id"]
+
+    # Editing phone/notes without changing dates or room succeeds cleanly
+    edit_unallotted = client.put(f"/api/bookings/{unallotted_id}", json={
+        "phone": "9876543211",
+        "notes": "Updated on click-to-edit"
+    }, headers=headers)
+    assert edit_unallotted.status_code == 200, edit_unallotted.text
+    assert edit_unallotted.json()["phone"] == "9876543211"
+
+    # Allotting a room to unallotted In-House stay works and marks room occupied
+    allot_unallotted = client.post(f"/api/bookings/{unallotted_id}/allot-room", json={
+        "room": "104",
+        "status": "In-House"
+    }, headers=headers)
+    assert allot_unallotted.status_code == 200, allot_unallotted.text
+    assert allot_unallotted.json()["room"] == "104"
+
+    # Clearing an allotted room on an In-House stay via PUT is still blocked (400)
+    clear_room = client.put(f"/api/bookings/{unallotted_id}", json={"room": ""}, headers=headers)
+    assert clear_room.status_code == 400
+
+
 
 
 

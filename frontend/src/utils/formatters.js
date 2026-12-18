@@ -149,8 +149,9 @@ export const isPastNoShowBuffer = (checkInStr, bufferMinutes = 120) => {
 export const getWhatsAppUrl = (phone) => {
   if (!phone) return null;
   const trimmed = String(phone).trim();
+  if (!trimmed || /^0+(\.0+)?$/i.test(trimmed)) return null;
   let digits = trimmed.replace(/\D/g, '');
-  if (!digits) return null;
+  if (!digits || /^0+$/.test(digits) || digits.length < 7) return null;
   if (!trimmed.startsWith('+')) {
     if (digits.length === 11 && digits.startsWith('0')) {
       digits = `91${digits.slice(1)}`;

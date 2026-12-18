@@ -36,7 +36,10 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
   const [guestName, setGuestName] = useState(
     initialData?.guestName && initialData.guestName.startsWith('[HIDDEN BOOKING]') ? '' : (initialData?.guestName || '')
   );
-  const [phone, setPhone] = useState(initialData?.phone || '');
+  const cleanPhone = (initialData?.phone && !/^0+(\.0+)?$/i.test(String(initialData.phone).trim()))
+    ? initialData.phone
+    : '';
+  const [phone, setPhone] = useState(cleanPhone);
   const [email, setEmail] = useState(initialData?.email || '');
   
   // Guest count breakdown
@@ -212,11 +215,12 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       showWarning('Required Field', 'Please enter guest full name.');
       return;
     }
-    if (!phone.trim()) {
+    if (!initialData && !phone.trim()) {
       showWarning('Required Field', 'Phone number is mandatory for reservation.');
       return;
     }
-    if (!checkIn || !checkOut || checkOut <= checkIn) {
+    const datesChanged = !initialData || checkIn !== initialData.checkIn || checkOut !== initialData.checkOut;
+    if (!checkIn || !checkOut || checkOut < checkIn || (datesChanged && checkOut <= checkIn)) {
       showWarning('Invalid Stay Dates', 'Check-out date must be strictly after check-in date.');
       return;
     }
@@ -244,8 +248,8 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       return;
     }
 
-    // For walk-ins: auto-assign first available room if not explicitly picked
-    if (bookingType === 'Walk-in' && !finalRoom) {
+    // For NEW walk-ins: auto-assign first available room if not explicitly picked
+    if (!initialData && bookingType === 'Walk-in' && !finalRoom) {
       if (availableRooms.length > 0) {
         finalRoom = availableRooms[0];
       } else {
@@ -254,8 +258,8 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
       }
     }
 
-    // For guaranteed/paid guests: ensure a room is locked for them
-    if (isGuaranteed && !finalRoom) {
+    // For NEW guaranteed/paid guests: ensure a room is locked for them
+    if (!initialData && isGuaranteed && !finalRoom) {
       if (availableRooms.length > 0) {
         finalRoom = availableRooms[0];
       } else {
@@ -435,7 +439,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
                   <div className="form-group">
                     <label className="form-label-pro">
                       <span>Phone Number</span>
-                      <span style={{ color: '#dc2626' }}>*</span>
+                      {!initialData && <span style={{ color: '#dc2626' }}>*</span>}
                     </label>
                     <div className="form-input-wrapper">
                       <Phone size={15} className="form-input-icon" />
@@ -445,7 +449,7 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
                         placeholder="+91 98765 43210"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        required
+                        required={!initialData}
                       />
                     </div>
                   </div>
@@ -780,6 +784,9 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
                       <option value="Walk-in">Walk-in (Direct Front-Desk)</option>
                       <option value="Online Pre-paid">Online Pre-paid (Advance Payment)</option>
                       <option value="OTA">OTA / Travel Agent (MakeMyTrip, Booking.com, Agoda)</option>
+                      {bookingType && !['Walk-in', 'Online Pre-paid', 'OTA'].includes(bookingType) && (
+                        <option value={bookingType}>{bookingType}</option>
+                      )}
                     </select>
                   </div>
 
@@ -798,11 +805,13 @@ export const BookingModal = ({ isOpen, onClose, initialData = null }) => {
                         style={isHiddenAllocation ? { background: '#f8fafc', cursor: 'not-allowed' } : {}}
                       >
                         <option value="">
-                          {bookingType === 'Walk-in'
-                            ? (availableRooms.length > 0 ? `👉 Auto-Assign Available Room (Room ${availableRooms[0]})` : '⚠️ No Clean Rooms Available')
-                            : isGuaranteed
-                              ? `🛡️ Auto-Assign Free Room (${availableRooms[0] ? `Room ${availableRooms[0]}` : 'Auto-Hold'})`
-                              : `⏳ Unallocated (Hold for ${guestCount} Guests • Allot on Arrival)`
+                          {initialData
+                            ? '⏳ Unallocated (Leave Unassigned)'
+                            : bookingType === 'Walk-in'
+                              ? (availableRooms.length > 0 ? `👉 Auto-Assign Available Room (Room ${availableRooms[0]})` : '⚠️ No Clean Rooms Available')
+                              : isGuaranteed
+                                ? `🛡️ Auto-Assign Free Room (${availableRooms[0] ? `Room ${availableRooms[0]}` : 'Auto-Hold'})`
+                                : `⏳ Unallocated (Hold for ${guestCount} Guests • Allot on Arrival)`
                           }
                         </option>
                         {guestSellableRooms.map((r) => {

@@ -21,6 +21,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
   const isCurrentRoomInInventory = Boolean(
     booking?.room && roomsList && roomsList.includes(booking.room)
   );
+  const isChangingRoom = isAlreadyInHouse && isCurrentRoomInInventory;
 
   useEffect(() => {
     if (!isOpen || !booking) return;
@@ -296,7 +297,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
             </p>
           </div>
 
-          {isAlreadyInHouse && booking.room && selectedRoom && selectedRoom !== booking.room && (
+          {isChangingRoom && selectedRoom && selectedRoom !== booking.room && (
             <div style={{
               background: '#fff7ed',
               border: '1px solid #fed7aa',
@@ -349,7 +350,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
             type="button"
             className="btn-primary"
             onClick={() => handleAllot(false)}
-            disabled={isSubmitting || !selectedRoom || (isAlreadyInHouse && selectedRoom === booking.room)}
+            disabled={isSubmitting || !selectedRoom || (isChangingRoom && selectedRoom === booking.room)}
             style={{
               padding: '8px 16px',
               fontSize: '13px',
@@ -361,7 +362,7 @@ export const AllotRoomModal = ({ booking, isOpen, onClose }) => {
             }}
           >
             <CheckCircle2 size={14} />
-            {isAlreadyInHouse ? 'Confirm Room Change' : (booking.room ? 'Update Room' : 'Assign Room')}
+            {isChangingRoom ? 'Confirm Room Change' : (isCurrentRoomInInventory ? 'Update Room' : 'Assign Room')}
           </button>
           {!isAlreadyInHouse && (
             <button

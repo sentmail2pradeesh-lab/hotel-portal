@@ -158,7 +158,7 @@ const detectColumns = (headers, entityType) => {
     (c) => c === 'guest' || c === 'customer' || c.includes('traveler') || c.includes('fullname') || c === 'name'
   ], used);
   const phone = matchByPatterns(headers, [
-    (c) => c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell') || c.includes('tel')
+    (c) => c.includes('phone') || c.includes('mobile') || c.includes('contact') || c.includes('cell') || c.includes('whatsapp') || c.startsWith('tele') || c === 'tel' || c === 'telno'
   ], used);
   const email = matchByPatterns(headers, [
     (c) => c.includes('email') || c.includes('mail')
@@ -692,7 +692,8 @@ export const ImportBookingsModal = ({
     return parsedRows.map((row, index) => {
       const refId = String(row[columnMapping.refId] || '').trim();
       const guest = String(row[columnMapping.guestName] || '').trim() || `Guest ${index + 1}`;
-      const phone = String(row[columnMapping.phone] || '').trim();
+      const rawPhone = String(row[columnMapping.phone] || '').trim();
+      const phone = (!rawPhone || /^0+(\.0+)?$/i.test(rawPhone) || /^(na|n\/a|-|—|none|null)$/i.test(rawPhone)) ? '' : rawPhone;
       const email = String(row[columnMapping.email] || '').trim();
       const roomRaw = String(row[columnMapping.room] || '').trim();
       const checkIn = standardizeDate(row[columnMapping.checkIn]) || todayStr;

@@ -826,12 +826,18 @@ def update_booking(
 
     eff_checkin = (req.checkIn or b.check_in).strip()
     eff_checkout = (req.checkOut or b.check_out).strip()
-    if eff_checkout <= eff_checkin:
+    dates_changed = (
+        (req.checkIn is not None and req.checkIn.strip() != (b.check_in or "").strip()) or
+        (req.checkOut is not None and req.checkOut.strip() != (b.check_out or "").strip())
+    )
+    if eff_checkout < eff_checkin or (dates_changed and eff_checkout <= eff_checkin):
         raise HTTPException(status_code=400, detail="Check-out date must be strictly after check-in date.")
 
     eff_room = (req.room.strip() if req.room is not None else (b.room or "")).strip()
     eff_status = req.status or b.status or "Upcoming"
-    if eff_status in ["In-House", "Checked-In"] and not eff_room:
+    was_in_house = b.status in ["In-House", "Checked-In"]
+    had_room = bool((b.room or "").strip())
+    if eff_status in ["In-House", "Checked-In"] and not eff_room and (not was_in_house or had_room):
         raise HTTPException(status_code=400, detail="Cannot mark booking In-House without an allotted room suite.")
     if eff_room and eff_status in ["In-House", "Checked-In", "Upcoming", "Confirmed"]:
         BookingService.check_room_collision_with_lock(
